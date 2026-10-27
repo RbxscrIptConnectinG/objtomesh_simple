@@ -562,5 +562,6 @@ module.__tostring = function(self: CFrame): string
 		", "
 	)
 end
+module.__type = "CFrame"
 
 return module

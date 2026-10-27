@@ -111,9 +111,8 @@ function WriterClass.chunk(self: WriterImpl, name: string, version: number, data
 	if not CHUNKED[m.version] then
 		error(`Mesh:write():chunk - {m.version} isn't a chunked format (only 6.00 / 7.00 have chunks)`)
 	end
-	print(#name < 1, #name > 8, (string.find(name, "\0", 1, true)))
 	if #name < 1 or #name > 8 or (string.find(name, "\0", 1, true)) then
-		error(`Mesh:write():chunk - chunk name '{name}' must be 1-8 characters`)
+		error(`Mesh:write():chunk - chunk name '{name}' must be 1-8 characters [{tostring(#name)}]`)
 	end
 
 	if MODELED_CHUNKS[name] and typeof(data) == "buffer" then

@@ -24,8 +24,6 @@ return function(ordinary_meshData: meshTypes.MeshData, options: options?): strin
 	local mark = buffer.fromstring("t10_kol")
 	mark = Cryptography.Hashing.MD5(mark)
 
-	print(#"SKINNING", #"IMPRINT")
-
 	shell:write():chunk("IMPRINT", 2, buffer.fromstring(mark))
 
 	local RBXM_output = bones_to_RBXM(shell)

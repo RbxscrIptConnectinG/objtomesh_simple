@@ -6,6 +6,7 @@
 --   inst.properties.Anchored = Value.Bool(true)
 
 local Types = require("./types")
+local CFrame = require("@applibs/cframe")
 
 type Value = Types.Value
 type Instance = Types.Instance
@@ -46,11 +47,22 @@ function V.Ray(origin: Types.Vec3, direction: Types.Vec3): Types.RayValue
 	return { type = "Ray", origin = origin, direction = direction }
 end
 
-function V.Faces(front: boolean?, bottom: boolean?, left: boolean?, back: boolean?, top: boolean?, right: boolean?): Types.FacesValue
+function V.Faces(
+	front: boolean?,
+	bottom: boolean?,
+	left: boolean?,
+	back: boolean?,
+	top: boolean?,
+	right: boolean?
+): Types.FacesValue
 	return {
 		type = "Faces",
-		front = front == true, bottom = bottom == true, left = left == true,
-		back = back == true, top = top == true, right = right == true,
+		front = front == true,
+		bottom = bottom == true,
+		left = left == true,
+		back = back == true,
+		top = top == true,
+		right = right == true,
 	}
 end
 
@@ -75,10 +87,27 @@ function V.Vector3(x: number, y: number, z: number): Types.Vector3Value
 end
 
 -- rotation: row-major { R00, R01, R02, R10, R11, R12, R20, R21, R22 }; identity when omitted.
-function V.CFrame(x: number, y: number, z: number, rotation: { number }?): Types.CFrameValue
+function V.CFrame(x: number | CFrame.CFrame, y: number?, z: number?, rotation: { number }?): Types.CFrameValue
+	if typeof(x) == "table" then
+		return {
+			type = "CFrame",
+			position = { x = x.X, y = x.Y, z = x.Z },
+			rotation = {
+				x.Rotation.r00,
+				x.Rotation.r01,
+				x.Rotation.r02,
+				x.Rotation.r10,
+				x.Rotation.r11,
+				x.Rotation.r12,
+				x.Rotation.r20,
+				x.Rotation.r21,
+				x.Rotation.r22,
+			},
+		}
+	end
 	return {
 		type = "CFrame",
-		position = { x = x, y = y, z = z },
+		position = { x = x or 0, y = y or 0, z = z or 0 },
 		rotation = if rotation then table.clone(rotation) else table.clone(IDENTITY),
 	}
 end
@@ -116,8 +145,12 @@ function V.PhysicalProperties(custom: boolean?): Types.PhysicalPropertiesValue
 	return {
 		type = "PhysicalProperties",
 		custom = custom == true,
-		density = 1, friction = 0.5, elasticity = 0.5,
-		frictionWeight = 1, elasticityWeight = 1, acousticAbsorption = 1,
+		density = 1,
+		friction = 0.5,
+		elasticity = 0.5,
+		frictionWeight = 1,
+		elasticityWeight = 1,
+		acousticAbsorption = 1,
 	}
 end
 
@@ -156,7 +189,13 @@ function V.UniqueId(index: number, time: number, randomHi: number, randomLo: num
 end
 
 function V.Font(family: string, weight: number?, style: number?, cachedFaceId: string?): Types.FontValue
-	return { type = "Font", family = family, weight = weight or 400, style = style or 0, cachedFaceId = cachedFaceId or "" }
+	return {
+		type = "Font",
+		family = family,
+		weight = weight or 400,
+		style = style or 0,
+		cachedFaceId = cachedFaceId or "",
+	}
 end
 
 function V.ContentNone(): Types.ContentValue
@@ -173,42 +212,102 @@ end
 
 -- The "zero" value of a type, by its `type` name; nil for an unknown name.
 local DEFAULTS: { [string]: () -> Value } = {
-	String = function() return V.String("") end,
-	Bool = function() return V.Bool(false) end,
-	Int32 = function() return V.Int32(0) end,
-	Float32 = function() return V.Float32(0) end,
-	Float64 = function() return V.Float64(0) end,
-	UDim = function() return V.UDim(0, 0) end,
-	UDim2 = function() return V.UDim2(0, 0, 0, 0) end,
-	Ray = function() return V.Ray({ x = 0, y = 0, z = 0 }, { x = 0, y = 0, z = 0 }) end,
-	Faces = function() return V.Faces() end,
-	Axes = function() return V.Axes() end,
-	BrickColor = function() return V.BrickColor(194) end,
-	Color3 = function() return V.Color3(0, 0, 0) end,
-	Vector2 = function() return V.Vector2(0, 0) end,
-	Vector3 = function() return V.Vector3(0, 0, 0) end,
-	CFrame = function() return V.CFrame(0, 0, 0) end,
-	Enum = function() return V.Enum(0) end,
-	Ref = function() return V.Ref(nil) end,
-	Vector3int16 = function() return V.Vector3int16(0, 0, 0) end,
+	String = function()
+		return V.String("")
+	end,
+	Bool = function()
+		return V.Bool(false)
+	end,
+	Int32 = function()
+		return V.Int32(0)
+	end,
+	Float32 = function()
+		return V.Float32(0)
+	end,
+	Float64 = function()
+		return V.Float64(0)
+	end,
+	UDim = function()
+		return V.UDim(0, 0)
+	end,
+	UDim2 = function()
+		return V.UDim2(0, 0, 0, 0)
+	end,
+	Ray = function()
+		return V.Ray({ x = 0, y = 0, z = 0 }, { x = 0, y = 0, z = 0 })
+	end,
+	Faces = function()
+		return V.Faces()
+	end,
+	Axes = function()
+		return V.Axes()
+	end,
+	BrickColor = function()
+		return V.BrickColor(194)
+	end,
+	Color3 = function()
+		return V.Color3(0, 0, 0)
+	end,
+	Vector2 = function()
+		return V.Vector2(0, 0)
+	end,
+	Vector3 = function()
+		return V.Vector3(0, 0, 0)
+	end,
+	CFrame = function()
+		return V.CFrame(0, 0, 0)
+	end,
+	Enum = function()
+		return V.Enum(0)
+	end,
+	Ref = function()
+		return V.Ref(nil)
+	end,
+	Vector3int16 = function()
+		return V.Vector3int16(0, 0, 0)
+	end,
 	NumberSequence = function()
 		return V.NumberSequence({ { time = 0, value = 0, envelope = 0 }, { time = 1, value = 0, envelope = 0 } })
 	end,
 	ColorSequence = function()
 		return V.ColorSequence({ { time = 0, r = 1, g = 1, b = 1 }, { time = 1, r = 1, g = 1, b = 1 } })
 	end,
-	NumberRange = function() return V.NumberRange(0, 0) end,
-	Rect = function() return V.Rect(0, 0, 0, 0) end,
-	PhysicalProperties = function() return V.PhysicalProperties(false) end,
-	Color3uint8 = function() return V.Color3uint8(0, 0, 0) end,
-	Int64 = function() return V.Int64(0, 0) end,
-	SecurityCapabilities = function() return V.SecurityCapabilities(0, 0) end,
-	SharedString = function() return V.SharedString("") end,
-	Bytecode = function() return V.Bytecode("") end,
-	OptionalCFrame = function() return V.OptionalCFrame(nil) end,
-	UniqueId = function() return V.UniqueId(0, 0, 0, 0) end,
-	Font = function() return V.Font("rbxasset://fonts/families/SourceSansPro.json") end,
-	Content = function() return V.ContentNone() end,
+	NumberRange = function()
+		return V.NumberRange(0, 0)
+	end,
+	Rect = function()
+		return V.Rect(0, 0, 0, 0)
+	end,
+	PhysicalProperties = function()
+		return V.PhysicalProperties(false)
+	end,
+	Color3uint8 = function()
+		return V.Color3uint8(0, 0, 0)
+	end,
+	Int64 = function()
+		return V.Int64(0, 0)
+	end,
+	SecurityCapabilities = function()
+		return V.SecurityCapabilities(0, 0)
+	end,
+	SharedString = function()
+		return V.SharedString("")
+	end,
+	Bytecode = function()
+		return V.Bytecode("")
+	end,
+	OptionalCFrame = function()
+		return V.OptionalCFrame(nil)
+	end,
+	UniqueId = function()
+		return V.UniqueId(0, 0, 0, 0)
+	end,
+	Font = function()
+		return V.Font("rbxasset://fonts/families/SourceSansPro.json")
+	end,
+	Content = function()
+		return V.ContentNone()
+	end,
 }
 
 function V.default(typeName: string): Value?
