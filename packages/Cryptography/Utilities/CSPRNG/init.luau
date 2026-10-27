@@ -283,7 +283,7 @@ local function GatherEntropy(CustomEntropy: buffer?): number
 			local Truncated = math.min(BytesLeft, buffer.len(Entropy))
 
 			if Extra > 0 and Warn and Provider then
-				warn(
+				print(
 					`CSPRNG: {Provider} returned {Extra} bytes more than available and was truncated to {Truncated} bytes`
 				)
 			end
@@ -298,7 +298,7 @@ local function GatherEntropy(CustomEntropy: buffer?): number
 		if BytesLeft > 0 then
 			local Success: boolean, ExtraEntropy: buffer? = pcall(Provider, BytesLeft)
 			if not Success then
-				warn(`CSPRNG Provider errored with {ExtraEntropy}`)
+				print(`CSPRNG Provider errored with {ExtraEntropy}`)
 			end
 
 			AddExtraEntropy(ExtraEntropy, true, `Entropy Provider #{Index}`)

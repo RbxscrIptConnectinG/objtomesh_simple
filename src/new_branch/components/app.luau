@@ -33,26 +33,21 @@ local default = {
 
 local rot = 0
 
-local prv = zune.time.timestampMillis()
-
 local scene = scenelib.new()
-
---[[zune.task.spawn(function()
-	while zune.process.pid() do
-		local dt = (zune.time.timestampMillis() - prv) * 60
-
-		rot = math.rad(math.deg(rot) + dt)
-		prv = zune.time.timestampMillis()
-		print(scene.objects)
-		zune.task.wait()
-	end
-end)]]
 
 return function(props: props, state: state)
 	local renderer = reactVkui.useRenderer()
 	local producer = reactReflex.useProducer()
 	local selected: number = reactReflex.useSelector(function(state)
 		return state.intro.transparency
+	end)
+	local output = reactVkui.onRender(function(dt, time)
+		rot = math.rad(math.deg(rot) + dt) * 0.9
+		for i, v in ipairs(scene.objects) do
+			if v.cframe then
+				v.cframe *= cframe.fromEulerAnglesYXZ(0, 0, rot)
+			end
+		end
 	end)
 	local scene = react.useMemo(function()
 		local model =
@@ -110,7 +105,6 @@ return function(props: props, state: state)
 				},
 			})
 		)
-
 		return scene
 	end, { renderer })
 	if selected < 3 then

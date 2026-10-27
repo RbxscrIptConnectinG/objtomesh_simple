@@ -44,6 +44,38 @@ local function useGui()
 	return value.gui
 end
 
+-- Runs `callback(dt, time)` once per rendered frame and returns what it returned last (`initial` until the first frame, so the first
+-- render of the component sees `initial`). The component re-renders only on frames where the returned value changed (compared
+-- with ==), so return numbers / strings / booleans (or a table you reuse) - a fresh table every frame re-renders every frame.
+-- The callback may be a new closure on every render (the latest one is used), it is NOT restarted by re-renders; it is
+-- disconnected when the component unmounts. For values that change every frame without re-rendering, write to a binding instead:
+--   local yaw, setYaw = React.useBinding(0);  reactvkui.onRender(function(dt) setYaw(os.clock()) end);  e("ModelView", { yaw = yaw })
+-- Needs a renderer/gui in the tree (like useRenderer): mount it with mount / run.
+local function onRender(callback: (number, number) -> ...any, initial: any?): any
+	useRenderer() -- required: raises the "no renderer in this tree" error outside a mounted tree
+	local gui = useGui()
+	if gui == nil or gui.onRender == nil then
+		error("ReactVkui.onRender(): no GUI in this tree - mount it with ReactVkui.mount / ReactVkui.run or pass { gui = app.gui }", 2)
+	end
+	local latest = React.useRef(callback)
+	latest.current = callback
+	local last = React.useRef(initial)
+	local value, setValue = React.useState(initial)
+	React.useEffect(function()
+		return gui:onRender(function(dt: number, time: number)
+			local output = latest.current(dt, time)
+			if output ~= last.current then
+				last.current = output
+				setValue(function()
+					return output
+				end)
+			end
+		end)
+	end, { gui })
+	return value
+end
+
+
 -- element -> element wrapped in the provider (unchanged when there is neither a renderer nor a gui)
 local function wrap(element, renderer, gui)
 	if renderer == nil and gui == nil then
@@ -57,5 +89,6 @@ return {
 	RendererProvider = RendererProvider,
 	useRenderer = useRenderer,
 	useGui = useGui,
+	onRender = onRender,
 	wrap = wrap,
 }

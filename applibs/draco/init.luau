@@ -2,6 +2,8 @@
 
 local environment = require("@applibs/environment")
 
+local meshTypes = require("@applibs/mesh/types")
+
 local ffi = zune.ffi
 local t = ffi.types
 local fs = zune.fs
@@ -78,6 +80,13 @@ type DracoAPI = {
 		outUvs: FFIPointer,
 		outUvCapacity: number
 	) -> number,
+	-- decode once, then read attributes by their id (see draco_wrapper.h)
+	DracoOpen: (data: FFIPointer, dataSize: number) -> number,
+	DracoClose: (handle: number) -> number,
+	DracoGetCounts: (handle: number, outPointCount: FFIPointer, outFaceCount: FFIPointer) -> number,
+	DracoGetAttributeInfo: (handle: number, uniqueId: number, outComponents: FFIPointer) -> number,
+	DracoGetIndices: (handle: number, outIndices: FFIPointer, outCapacity: number) -> number,
+	DracoGetAttribute: (handle: number, uniqueId: number, outValues: FFIPointer, outCapacity: number) -> number,
 }
 
 local Draco = {}
@@ -106,6 +115,12 @@ local function ensureLoaded(): DracoAPI
 			DracoDecodeMesh = fn(t.i32, { t.pointer, t.u32, t.pointer, t.u32, t.pointer, t.u32 }),
 			DracoGetMeshInfoFull = fn(t.i32, { t.pointer, t.u32, t.pointer, t.pointer, t.pointer }),
 			DracoDecodeMeshFull = fn(t.i32, { t.pointer, t.u32, t.pointer, t.u32, t.pointer, t.u32, t.pointer, t.u32 }),
+			DracoOpen = fn(t.i32, { t.pointer, t.u32 }),
+			DracoClose = fn(t.i32, { t.i32 }),
+			DracoGetCounts = fn(t.i32, { t.i32, t.pointer, t.pointer }),
+			DracoGetAttributeInfo = fn(t.i32, { t.i32, t.i32, t.pointer }),
+			DracoGetIndices = fn(t.i32, { t.i32, t.pointer, t.u32 }),
+			DracoGetAttribute = fn(t.i32, { t.i32, t.i32, t.pointer, t.u32 }),
 		}) :: DracoAPI
 	end
 	return lib :: DracoAPI
@@ -242,20 +257,7 @@ function Draco.decodeMesh(data: buffer): ({ number }, { number })
 	return unpackFloats(vertOutBuf, vertexCount * 3), unpackU32(idxOutBuf, indexCount)
 end
 
-export type FullVertex = {
-	vx: number,
-	vy: number,
-	vz: number,
-	nx: number,
-	ny: number,
-	nz: number,
-	tu: number,
-	tv: number,
-	tw: number,
-}
-export type FullFace = { a: number, b: number, c: number }
-
-function Draco.decodeMeshFull(data: buffer): ({ FullVertex }, { FullFace })
+function Draco.decodeMeshFull(data: buffer): ({ meshTypes.Vertex }, { meshTypes.Face })
 	local api = ensureLoaded()
 	local dataSize = buffer.len(data)
 	local dataPtr = upload(data)
@@ -310,7 +312,7 @@ function Draco.decodeMeshFull(data: buffer): ({ FullVertex }, { FullFace })
 	ffi.free(nrmOutPtr)
 	ffi.free(uvOutPtr)
 
-	local vertices: { FullVertex } = table.create(cornerCount)
+	local vertices: { meshTypes.Vertex } = table.create(cornerCount)
 	for i = 1, cornerCount do
 		local po = (i - 1) * 3 * 4
 		local vx = buffer.readf32(posBuf, po)
@@ -332,19 +334,25 @@ function Draco.decodeMeshFull(data: buffer): ({ FullVertex }, { FullFace })
 		end
 
 		vertices[i] = {
-			vx = vx,
-			vy = vy,
-			vz = vz,
-			nx = nx,
-			ny = ny,
-			nz = nz,
-			tu = tu,
-			tv = 1 - tv,
-			tw = 0,
+			position = {
+				x = vx,
+				y = vy,
+				z = vz,
+			},
+			normal = {
+				x = nx,
+				y = ny,
+				z = nz,
+			},
+			uv = {
+				u = tu,
+				v = tv,
+				w = 0,
+			},
 		}
 	end
 
-	local faces: { FullFace } = table.create(cornerCount // 3)
+	local faces: { meshTypes.Face } = table.create(cornerCount // 3)
 	for i = 1, cornerCount // 3 do
 		local base = (i - 1) * 3
 		faces[i] = { a = base + 1, b = base + 2, c = base + 3 }
@@ -353,13 +361,107 @@ function Draco.decodeMeshFull(data: buffer): ({ FullVertex }, { FullFace })
 	return vertices, faces
 end
 
+export type DecodedAttribute = {
+	-- numbers per point (3 for a position, 2 for a UV, ...)
+	components: number,
+	-- pointCount * components numbers
+	values: { number },
+}
+
+export type DecodedMesh = {
+	pointCount: number,
+	-- 3 per face, 0-based point numbers
+	indices: { number },
+	-- by Draco attribute id
+	attributes: { [number]: DecodedAttribute },
+}
+
+-- Decodes a Draco mesh and returns the attributes with the given ids (the ids
+-- glTF's KHR_draco_mesh_compression lists, one per primitive attribute), per
+-- point, so all of them - and `indices` - line up. Quantized values come back
+-- dequantized; integer attributes (joints, 8 / 16 bit colors, ...) come back
+-- as plain numbers WITHOUT normalization. Throws when an id doesn't exist.
+function Draco.decodeAttributes(data: buffer, attributeIds: { number }): DecodedMesh
+	local api = ensureLoaded()
+
+	local dataPtr = upload(data)
+	local handle = api.DracoOpen(dataPtr, buffer.len(data))
+	ffi.free(dataPtr)
+	if handle <= 0 then
+		error(
+			`Draco.decodeAttributes: DracoOpen failed with status {handle} (-5 = not valid Draco data, -6 = not a mesh)`
+		)
+	end
+
+	-- always closes the handle, whatever happens in between
+	local ok, result = pcall(function(): DecodedMesh
+		local pointsPtr, facesPtr = allocOut(4), allocOut(4)
+		local countStatus = api.DracoGetCounts(handle, pointsPtr, facesPtr)
+		local pointBytes, faceBytes = download(pointsPtr, 4), download(facesPtr, 4)
+		ffi.free(pointsPtr)
+		ffi.free(facesPtr)
+		if countStatus ~= 0 then
+			error(`DracoGetCounts failed with status {countStatus}`)
+		end
+		local pointCount = buffer.readu32(pointBytes, 0)
+		local faceCount = buffer.readu32(faceBytes, 0)
+
+		local indexCount = faceCount * 3
+		local indexPtr = allocOut(math.max(indexCount, 1) * 4)
+		local indexStatus = api.DracoGetIndices(handle, indexPtr, indexCount)
+		local indexBytes = download(indexPtr, math.max(indexCount, 1) * 4)
+		ffi.free(indexPtr)
+		if indexStatus ~= 0 then
+			error(`DracoGetIndices failed with status {indexStatus}`)
+		end
+
+		local attributes: { [number]: DecodedAttribute } = {}
+		for _, id in attributeIds do
+			if attributes[id] == nil then
+				local componentsPtr = allocOut(4)
+				local infoStatus = api.DracoGetAttributeInfo(handle, id, componentsPtr)
+				local componentBytes = download(componentsPtr, 4)
+				ffi.free(componentsPtr)
+				if infoStatus ~= 0 then
+					error(
+						`attribute id {id}: DracoGetAttributeInfo failed with status {infoStatus} (-8 = no such attribute)`
+					)
+				end
+				local components = buffer.readu32(componentBytes, 0)
+
+				local floatCount = pointCount * components
+				local valuePtr = allocOut(math.max(floatCount, 1) * 4)
+				local valueStatus = api.DracoGetAttribute(handle, id, valuePtr, floatCount)
+				local valueBytes = download(valuePtr, math.max(floatCount, 1) * 4)
+				ffi.free(valuePtr)
+				if valueStatus ~= 0 then
+					error(`attribute id {id}: DracoGetAttribute failed with status {valueStatus}`)
+				end
+				attributes[id] = { components = components, values = unpackFloats(valueBytes, floatCount) }
+			end
+		end
+
+		return { pointCount = pointCount, indices = unpackU32(indexBytes, indexCount), attributes = attributes }
+	end)
+	api.DracoClose(handle)
+
+	if not ok then
+		error(`Draco.decodeAttributes: {result}`, 0)
+	end
+	return result :: DecodedMesh
+end
+
 export type EncodeOptions = {
 	positionBits: number?,
 	normalBits: number?,
 	uvBits: number?,
 }
 
-function Draco.encodeMeshFull(vertices: { FullVertex }, faces: { FullFace }, options: EncodeOptions?): buffer
+function Draco.encodeMeshFull(
+	vertices: { meshTypes.Vertex },
+	faces: { meshTypes.Face },
+	options: EncodeOptions?
+): buffer
 	local api = ensureLoaded()
 	local posBits = (options and options.positionBits) or 14
 	local nrmBits = (options and options.normalBits) or 10
@@ -375,17 +477,17 @@ function Draco.encodeMeshFull(vertices: { FullVertex }, faces: { FullFace }, opt
 		for _, vi in { face.a, face.b, face.c } do
 			local v = vertices[vi]
 			local po = corner * 3 * 4
-			buffer.writef32(posBuf, po, v.vx)
-			buffer.writef32(posBuf, po + 4, v.vy)
-			buffer.writef32(posBuf, po + 8, v.vz)
+			buffer.writef32(posBuf, po, v.position.x)
+			buffer.writef32(posBuf, po + 4, v.position.y)
+			buffer.writef32(posBuf, po + 8, v.position.z)
 
-			buffer.writef32(nrmBuf, po, v.nx)
-			buffer.writef32(nrmBuf, po + 4, v.ny)
-			buffer.writef32(nrmBuf, po + 8, v.nz)
+			buffer.writef32(nrmBuf, po, v.normal.x)
+			buffer.writef32(nrmBuf, po + 4, v.normal.y)
+			buffer.writef32(nrmBuf, po + 8, v.normal.z)
 
 			local uo = corner * 2 * 4
-			buffer.writef32(uvBuf, uo, v.tu)
-			buffer.writef32(uvBuf, uo + 4, 1 - v.tv)
+			buffer.writef32(uvBuf, uo, v.uv.u)
+			buffer.writef32(uvBuf, uo + 4, 1 - v.uv.v)
 
 			corner += 1
 		end

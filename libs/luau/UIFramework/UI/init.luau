@@ -1961,6 +1961,7 @@ function ui.new(window: any, renderer: any): any
 		_svgLive = {},
 		_svgEpoch = 0,
 		_textures = {},
+		_frameListeners = {},
 	}, GUI)
 	gui.root.gui = gui
 
@@ -2392,9 +2393,43 @@ function GUI:_svgSweep()
 	end
 end
 
+-- Calls callback(dt, time) once per rendered frame (at the start of every GUI:update, before layout). Returns a function that
+-- disconnects it. An error inside a callback is printed to stderr once and does not stop the app or the other listeners.
+function GUI:onRender(callback: (number, number) -> ...any): () -> ()
+	local old: { any } = self._frameListeners
+	local list: { any } = table.clone(old) -- copy on write, so connecting / disconnecting inside a callback is safe
+	local entry = { callback = callback }
+	table.insert(list, entry)
+	self._frameListeners = list
+	return function()
+		local cur: { any } = self._frameListeners
+		local i = table.find(cur, entry)
+		if i ~= nil then
+			local copy: { any } = table.clone(cur)
+			table.remove(copy, i)
+			self._frameListeners = copy
+		end
+	end
+end
+
+function GUI:_fireFrameListeners(dt: number)
+	local list: { any } = self._frameListeners
+	for i = 1, #list do
+		local entry = list[i]
+		local ok, err = pcall(entry.callback, dt, self.time)
+		if not ok and not entry.reported then
+			entry.reported = true
+			zune.io.stderr:write(`[vkui] onRender callback error: {err}\n`)
+		end
+	end
+end
+
 function GUI:update(dt: number)
 	self.dt = dt
 	self.time += dt
+	if #self._frameListeners > 0 then
+		self:_fireFrameListeners(dt)
+	end
 	if self.renderer.setEffectInput then
 		self.renderer:setEffectInput(dt, self.mx, self.my) -- time / dt / mouse of the effect shaders
 	end

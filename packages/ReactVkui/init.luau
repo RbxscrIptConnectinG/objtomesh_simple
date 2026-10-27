@@ -11,6 +11,7 @@ local M = {}
 -- Textures and models live until the app closes, so create them once (useMemo / useState / module level), not on every render.
 M.useRenderer = Context.useRenderer
 M.useGui = Context.useGui
+M.onRender = Context.onRender -- local output = reactVKUI.onRender(function(dt, time) return something end, initial)
 M.RendererProvider = Context.RendererProvider
 M.VkuiContext = Context.VkuiContext
 

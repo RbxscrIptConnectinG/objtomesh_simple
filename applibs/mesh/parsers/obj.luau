@@ -1,17 +1,8 @@
+local meshUtils = require("@applibs/mesh/utils")
 local meshTypes = require("@applibs/mesh/types")
 local sift = require("@pkgs/Sift")
 
-return function(
-	root,
-	objData: string,
-	noInvertUV: boolean?,
-	autoLods: {
-		method: string | "QEM" | "MC" | "ZeuxMeshOptimizer",
-		levels: number,
-		resolution: number,
-		[any]: any,
-	}?
-): meshTypes.MeshData
+return function(objData: string, noInvertUV: boolean?): meshTypes.MeshData
 	local positions: { { number } } = {}
 	local normals: { { number } } = {}
 	local uvs: { { number } } = {}
@@ -45,9 +36,9 @@ return function(
 				for i = 2, #tokens do
 					local p, t, n = tokens[i]:match("^(-?%d*)/?(-?%d*)/?(-?%d*)$")
 					table.insert(corners, {
-						p = root.utils.parseIndex(p :: string, #positions) :: number,
-						t = root.utils.parseIndex(t :: string, #uvs),
-						n = root.utils.parseIndex(n :: string, #normals),
+						p = meshUtils.parseIndex(p :: string, #positions) :: number,
+						t = meshUtils.parseIndex(t :: string, #uvs),
+						n = meshUtils.parseIndex(n :: string, #normals),
 					})
 				end
 				-- Fan-triangulate polygons with more than 3 vertices.
@@ -84,15 +75,21 @@ return function(
 			local uv = if corner.t then uvs[corner.t] else { 0, 0 }
 
 			table.insert(vertices, {
-				vx = pos[1],
-				vy = pos[2],
-				vz = pos[3],
-				nx = nrm[1],
-				ny = nrm[2],
-				nz = nrm[3],
-				tu = uv[1],
-				tv = noInvertUV and uv[2] or 1 - uv[2],
-				tw = 0,
+				position = {
+					x = pos[1],
+					y = pos[2],
+					z = pos[3],
+				},
+				normal = {
+					x = nrm[1],
+					y = nrm[2],
+					z = nrm[3],
+				},
+				uv = {
+					u = uv[1],
+					v = noInvertUV and uv[2] or 1 - uv[2],
+					w = 0,
+				},
 			})
 			table.insert(faceVertIndex, #vertices)
 		end
@@ -107,49 +104,6 @@ return function(
 		end
 		table.insert(lodOffsets, #faces)
 		return { vertices = vertices, faces = faces, lodOffsets = lodOffsets }
-	elseif
-		autoLods ~= nil
-		and math.floor(autoLods.levels) > 0
-		and root.utils.autoLOD[string.lower(autoLods.method)] ~= nil
-	then
-		local methodOptions = sift.Dictionary.map(autoLods.methodOptions, function(value, key)
-			return value, key:lower()
-		end)
-
-		local methodName = string.lower(autoLods.method)
-		local levels = math.floor(autoLods.levels)
-		local baseFaceCount = #faces
-		local allVerts = vertices
-		local allFaces = faces
-		local lodOffsets: { number } = { 0, #allFaces }
-
-		print(`generating lods... [LEVELS: {levels}] [METHOD: {autoLods.method}]`)
-
-		for level = 1, levels do
-			print(`[LV{level}] generating...`)
-			local calc_div = autoLods.ratiosEnabled and autoLods.ratios[level] or autoLods.resolution ^ level
-
-			local targetCount = math.max(autoLods.minFaces, math.floor(baseFaceCount * calc_div))
-			local lodVerts, lodFaces =
-				root.utils.autoLOD[methodName](vertices, faces, targetCount, methodOptions[methodName] or {})
-
-			local base = #allVerts
-			for _, v in lodVerts do
-				table.insert(allVerts, v)
-			end
-			for _, f in lodFaces do
-				table.insert(allFaces, { a = f.a + base, b = f.b + base, c = f.c + base })
-			end
-			table.insert(lodOffsets, #allFaces)
-			print(`[LV{level}] generated!`)
-		end
-		return { vertices = allVerts, faces = allFaces, lodOffsets = lodOffsets }
-	elseif
-		autoLods ~= nil
-		and math.floor(autoLods.levels) > 0
-		and root.utils.autoLOD[string.lower(autoLods.method)] == nil
-	then
-		print(`autoLOD method "{autoLods.method}" doesn't seem to exist yet.`)
 	end
 
 	return { vertices = vertices, faces = faces }

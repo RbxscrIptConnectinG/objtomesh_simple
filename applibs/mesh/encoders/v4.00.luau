@@ -1,20 +1,15 @@
--- fallback
-local sift = require("@pkgs/Sift")
-local V4 = require("./v4.01")
+local meshTypes = require("@applibs/mesh/types")
+local mesh = require("@applibs/mesh")
+local advanced = mesh.advanced
 
-export type options = {
-	autoLODs: any?,
-	lodType: string?,
-}
+local version = "4.00"
 
-return function(root, objData, options: options): string
+export type options = {}
+
+return function(ordinary_meshData: meshTypes.MeshData, options: options?): string
 	options = options or {} :: options
-
-	return V4(
-		root,
-		objData,
-		sift.Dictionary.join(options, {
-			__forceVer = "4.00",
-		})
-	)
+	local shell = advanced.new(version)
+	shell:write():meshData(ordinary_meshData)
+	shell = shell:convert(version)
+	return shell:build()
 end

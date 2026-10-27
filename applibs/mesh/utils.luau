@@ -1,43 +1,48 @@
 local sift = require("@pkgs/Sift")
 local meshTypes = require("./types")
 local utils = {}
-utils.VERTEX_SIZE = 40
-utils.FACE_SIZE = 12
+utils.VERTEX_SIZE = 40 -- position(12)+normal(12)+uv(8)+tangent(4)+rgba(4)
+utils.FACE_SIZE = 12 -- 3 x uint32
 function utils.readVertex(data: buffer, offset: number): meshTypes.Vertex
 	return {
-		vx = buffer.readf32(data, offset),
-		vy = buffer.readf32(data, offset + 4),
-		vz = buffer.readf32(data, offset + 8),
-		nx = buffer.readf32(data, offset + 12),
-		ny = buffer.readf32(data, offset + 16),
-		nz = buffer.readf32(data, offset + 20),
-		tu = buffer.readf32(data, offset + 24),
-		tv = 1 - buffer.readf32(data, offset + 28),
-		tw = 0,
+		position = {
+			x = buffer.readf32(data, offset),
+			y = buffer.readf32(data, offset + 4),
+			z = buffer.readf32(data, offset + 8),
+		},
+		normal = {
+			x = buffer.readf32(data, offset + 12),
+			y = buffer.readf32(data, offset + 16),
+			z = buffer.readf32(data, offset + 20),
+		},
+		uv = {
+			u = buffer.readf32(data, offset + 24),
+			v = 1 - buffer.readf32(data, offset + 28),
+			w = 0,
+		},
 	}
 end
 
 function utils.writeVertex(out: buffer, offset: number, v: meshTypes.Vertex)
-	buffer.writef32(out, offset, v.vx)
-	buffer.writef32(out, offset + 4, v.vy)
-	buffer.writef32(out, offset + 8, v.vz)
-	buffer.writef32(out, offset + 12, v.nx)
-	buffer.writef32(out, offset + 16, v.ny)
-	buffer.writef32(out, offset + 20, v.nz)
-	buffer.writef32(out, offset + 24, v.tu)
-	buffer.writef32(out, offset + 28, 1 - v.tv)
-	-- Placeholder tangent, roughly {X:1,Y:0,Z:0,Sign:+1}.
-	buffer.writei8(out, offset + 32, 127)
-	buffer.writei8(out, offset + 33, 0)
-	buffer.writei8(out, offset + 34, 0)
-	buffer.writei8(out, offset + 35, 127)
-	-- Placeholder opaque white.
-	buffer.writeu8(out, offset + 36, 255)
-	buffer.writeu8(out, offset + 37, 255)
-	buffer.writeu8(out, offset + 38, 255)
-	buffer.writeu8(out, offset + 39, 255)
+	buffer.writef32(out, offset, v.position.x)
+	buffer.writef32(out, offset + 4, v.position.y)
+	buffer.writef32(out, offset + 8, v.position.z)
+	buffer.writef32(out, offset + 12, v.normal.x)
+	buffer.writef32(out, offset + 16, v.normal.y)
+	buffer.writef32(out, offset + 20, v.normal.z)
+	buffer.writef32(out, offset + 24, v.uv.u)
+	buffer.writef32(out, offset + 28, 1 - v.uv.v)
+	local t = v.tangent
+	buffer.writei8(out, offset + 32, if t then t.x else 127)
+	buffer.writei8(out, offset + 33, if t then t.y else 0)
+	buffer.writei8(out, offset + 34, if t then t.z else 0)
+	buffer.writei8(out, offset + 35, if t then t.s else 127)
+	local c = v.color
+	buffer.writeu8(out, offset + 36, if c then c.r else 255)
+	buffer.writeu8(out, offset + 37, if c then c.g else 255)
+	buffer.writeu8(out, offset + 38, if c then c.b else 255)
+	buffer.writeu8(out, offset + 39, if c then c.a else 255)
 end
-
 function utils.readFace(data: buffer, offset: number): meshTypes.Face
 	return {
 		a = buffer.readu32(data, offset) + 1, -- 0-based on disk -> 1-based here
@@ -88,15 +93,5 @@ function utils.parseIndex(token: string, count: number): number?
 	end
 	return n
 end
-
-utils.autoLOD = {
-	QEM = require("./autoLOD/QEM"),
-	MC = require("./autoLOD/MC"),
-	ZeuxMeshOptimizer = require("./autoLOD/ZeuxMeshOptimizer"),
-}
-
-utils.autoLOD = sift.Dictionary.map(utils.autoLOD, function(value, key, dictionary)
-	return value, key:lower()
-end)
 
 return utils
