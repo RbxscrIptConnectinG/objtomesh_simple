@@ -5,6 +5,7 @@ local Draco = require("@applibs/draco")
 local RBXM = require("@pkgs/RBXM")
 local bones_to_RBXM = require("@applibs/mesh/tools/bones_to_rbmx")
 local Cryptography = require("@pkgs/Cryptography")
+local smbios = require("@libs/luau/WinLibs/smbios")
 
 local version = "7.00"
 
@@ -20,11 +21,30 @@ return function(ordinary_meshData: meshTypes.MeshData, options: options?): strin
 	local shell = advanced.new(version)
 	shell:write():meshData(ordinary_meshData)
 	shell = shell:convert(version)
+	local mark = buffer.fromstring(
+		Cryptography.Utilities.Conversions.ToHex(
+			buffer.fromstring(
+				smbios.motherboardSerial() or "opsec level math.huge: using OS that doesn't have anything but CMD"
+			)
+		)
+	)
 
-	local mark = buffer.fromstring("t10_kol")
-	mark = Cryptography.Hashing.MD5(mark)
+	local timeStamp = zune.time.date.now():toUniversalTime()
 
-	shell:write():chunk("IMPRINT", 2, buffer.fromstring(mark))
+	timeStamp = string.format(
+		"%sh:%sm:%ss:%sms %sd,%sm,%sy",
+		timeStamp.hour,
+		timeStamp.minute,
+		timeStamp.second,
+		timeStamp.millisecond,
+		timeStamp.day,
+		timeStamp.month,
+		timeStamp.year
+	)
+	timeStamp = buffer.fromstring(timeStamp)
+
+	shell:write():chunk("IMPRINT", 2, mark)
+	shell:write():chunk("UNITIME", 2, timeStamp)
 
 	local RBXM_output = bones_to_RBXM(shell)
 

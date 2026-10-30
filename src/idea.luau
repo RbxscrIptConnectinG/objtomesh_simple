@@ -17,7 +17,8 @@ local out = mesh.parsers.fbx.parse(fs.readFileSync("src/other/monkeh.fbx"))
 
 local output, rbxm_output = require("@applibs/mesh/encoders/v7.00")(out)
 
-local enc_mark = mesh_advanced.decompile(output):read():chunk("IMPRINT")
-print(enc_mark)
+print(buffer.tostring(mesh_advanced.decompile(output):read():chunk("IMPRINT").data))
+print(buffer.tostring(mesh_advanced.decompile(output):read():chunk("UNITIME").data))
+
 fs.writeFileSync("src/other/cool_model.mesh", output)
 fs.writeFileSync("src/other/cool_model_bones.rbxm", rbxm_output)

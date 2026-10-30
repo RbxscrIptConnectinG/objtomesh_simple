@@ -1736,7 +1736,7 @@ function Promise.prototype:_resolve(...)
 				"When returning a Promise from andThen, extra arguments are " .. "discarded! See:\n\n%s",
 				self._source
 			)
-			warn(message)
+			print(message)
 		end
 
 		local chainedPromise = ...
@@ -1827,7 +1827,7 @@ function Promise.prototype:_reject(...)
 				zune.task.spawn(callback, self, unpack(self._values, 1, self._valuesLength))
 			end
 
-			warn(message)
+			print(message)
 		end)()
 	end
 
@@ -1850,8 +1850,7 @@ function Promise.prototype:_finalize()
 	self._queuedFinally = nil
 	self._queuedReject = nil
 	self._queuedResolve = nil
-
-	task.defer(coroutine.close, self._thread)
+	zune.task.defer(coroutine.close, self._thread)
 end
 
 --[=[

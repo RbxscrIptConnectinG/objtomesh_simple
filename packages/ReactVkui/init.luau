@@ -11,6 +11,7 @@ local M = {}
 -- Textures and models live until the app closes, so create them once (useMemo / useState / module level), not on every render.
 M.useRenderer = Context.useRenderer
 M.useGui = Context.useGui
+M.useApp = Context.useApp
 M.onRender = Context.onRender -- local output = reactVKUI.onRender(function(dt, time) return something end, initial)
 M.RendererProvider = Context.RendererProvider
 M.VkuiContext = Context.VkuiContext
@@ -28,10 +29,10 @@ function M.mount(target: any, element: any, options: { legacy: boolean?, rendere
 		then ReactVkui.createLegacyRoot(container)
 		else ReactVkui.createRoot(container)
 
-	root:render(Context.wrap(element, renderer, gui))
+	root:render(Context.wrap(element, target))
 	return {
 		render = function(_self: any, el: any)
-			root:render(Context.wrap(el, renderer, gui))
+			root:render(Context.wrap(el, target))
 		end,
 		unmount = function(_self: any)
 			root:unmount()

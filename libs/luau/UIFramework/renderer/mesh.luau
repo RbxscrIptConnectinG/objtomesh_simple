@@ -82,8 +82,10 @@ function mesh.fromIndexed(parsed: any, opts: Options?): any
 	end
 
 	local function faceNormal(va: any, vb: any, vc: any): (number, number, number)
-		local e1x, e1y, e1z = vb.vx - va.vx, vb.vy - va.vy, vb.vz - va.vz
-		local e2x, e2y, e2z = vc.vx - va.vx, vc.vy - va.vy, vc.vz - va.vz
+		local e1x, e1y, e1z =
+			vb.position.x - va.position.y, vb.position.z - va.position.y, vb.position.z - va.position.z
+		local e2x, e2y, e2z =
+			vc.position.x - va.position.x, vc.position.y - va.position.y, vc.position.z - va.position.z
 		return e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x -- length = 2 * area
 	end
 
@@ -141,7 +143,7 @@ function mesh.fromIndexed(parsed: any, opts: Options?): any
 				local s = smooth[v]
 				nx, ny, nz = normalize(s[1], s[2], s[3])
 			else -- auto
-				local px, py, pz = v.nx, v.ny, v.nz
+				local px, py, pz = v.normal.x, v.normal.y, v.normal.z
 				if
 					type(px) == "number"
 					and type(py) == "number"
@@ -156,20 +158,20 @@ function mesh.fromIndexed(parsed: any, opts: Options?): any
 				end
 			end
 
-			buffer.writef32(buf, off, v.vx)
-			buffer.writef32(buf, off + 4, v.vy)
-			buffer.writef32(buf, off + 8, v.vz)
+			buffer.writef32(buf, off, v.position.x)
+			buffer.writef32(buf, off + 4, v.position.y)
+			buffer.writef32(buf, off + 8, v.position.z)
 			buffer.writef32(buf, off + 12, nx)
 			buffer.writef32(buf, off + 16, ny)
 			buffer.writef32(buf, off + 20, nz)
-			local tu = if type(v.tu) == "number" then v.tu else 0
-			local tv = if type(v.tv) == "number" then v.tv else 0
+			local tu = if type(v.uv.u) == "number" then v.uv.u else 0
+			local tv = if type(v.uv.v) == "number" then v.uv.v else 0
 			buffer.writef32(buf, off + 24, tu)
 			buffer.writef32(buf, off + 28, if o.flipV then 1 - tv else tv)
 			off += 32
 
-			minX, minY, minZ = math.min(minX, v.vx), math.min(minY, v.vy), math.min(minZ, v.vz)
-			maxX, maxY, maxZ = math.max(maxX, v.vx), math.max(maxY, v.vy), math.max(maxZ, v.vz)
+			minX, minY, minZ = math.min(minX, v.position.x), math.min(minY, v.position.y), math.min(minZ, v.position.z)
+			maxX, maxY, maxZ = math.max(maxX, v.position.x), math.max(maxY, v.position.y), math.max(maxZ, v.position.z)
 		end
 	end
 
@@ -178,7 +180,7 @@ function mesh.fromIndexed(parsed: any, opts: Options?): any
 	for _, t in tris do
 		for i = 1, 3 do
 			local v = t[i]
-			local dx, dy, dz = v.vx - cx, v.vy - cy, v.vz - cz
+			local dx, dy, dz = v.position.x - cx, v.position.y - cy, v.position.z - cz
 			r2 = math.max(r2, dx * dx + dy * dy + dz * dz)
 		end
 	end

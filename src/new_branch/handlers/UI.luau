@@ -6,6 +6,7 @@ local react = require("@pkgs/React")
 local reactVkui = require("@pkgs/ReactVkui")
 local reactReflex = require("@pkgs/ReactReflex")
 local reflex = require("@pkgs/Reflex")
+local reactFMOD = require("@libs/luau/FMOD/react")
 
 local win_popups = require("@libs/luau/WinLibs/popup")
 
@@ -23,10 +24,10 @@ local components = {
 local UI = {}
 UI.__index = UI
 
-function UI.new(root: types.App)
+function UI.new(root: types.App | any)
 	local self = setmetatable({}, UI)
 	self.root = root
-
+	self.fmod = root.handlers.FMOD
 	if fs.stat("C:/Windows/System32/vulkan-1.dll").kind == "none" then
 		win_popups.alert(
 			`Missing "{"C:/Windows/System32/vulkan-1.dll"}"\nplease install vulkan runtime {"https://vulkan.lunarg.com/sdk/home"}`,
@@ -53,7 +54,7 @@ function UI.new(root: types.App)
 		vsync = true,
 		font = "./assets/toMesh/fonts/Inconsolata/Inconsolata-VariableFont_wdth,wght.ttf",
 	})
-
+	self.fmod.system:attach(self.app)
 	self.producers = {
 		main = require("../producers/main"),
 	} :: { [any]: reflex.Producer<any, any> }
@@ -76,10 +77,13 @@ function UI:getRender()
 		}, {
 			intro = e(components.intro, {}),
 			provider = e(reactVkui.RendererProvider, {
-				renderer = self.app.renderer,
-				gui = self.app.gui,
+				app = self.app,
 			}, {
-				app = e(components.app, {}),
+				fmod = e(reactFMOD.FmodProvider, {
+					system = self.fmod.system,
+				}, {
+					app = e(components.app, {}),
+				}),
 			}),
 		}),
 	})

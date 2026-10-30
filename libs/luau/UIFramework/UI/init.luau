@@ -7,6 +7,10 @@
 	panel:add(ui.Button({ size = {0, 40}, onClick = function(btn) print("clicked") end }))
 	app:run()
 
+	Mouse: app:getMousePosition() / gui:getMousePosition() -> vector.create(x, y), (0, 0) = top-left of the window (live, in widget pixel units);
+	       widget:getMousePosition() -> the same relative to that widget's top-left; app:isMouseInWindow().
+	Size: app:getSize() / gui:getSize() -> vector.create(w, h) of the drawing area in pixels; app:getWindowSize() -> the OS window size.
+
 	Widgets: Frame, Button, Image, ModelView, ViewportFrame, ScrollingFrame, Text, TextBox
 	Common props: transparencyMethod ("blend" default | "dither" dot-pattern, for all 2D drawing of the widget: background, border, text, image), antiAlias (text glyph edges: nil / "Grayscale" smooth | "None" hard-edged 1-bit), interpolation (texture filtering of Image / ModelView / Button icon:
 	                 "Linear" (default) | "Nearest Neighbor" | "Cubic" | "Cubic B-spline" | "Mitchell" | "Lanczos"), backgroundTransparency / textTransparency / imageTransparency (0 opaque .. 1 invisible; they override the optional 4th (alpha) value of the colour; `transparency` = old name of backgroundTransparency; background only - text, border, images and
@@ -282,6 +286,17 @@ end
 
 function Widget:getRect(): (number?, number?, number?, number?)
 	return self.ax, self.ay, self.aw, self.ah
+end
+
+-- Mouse position relative to this widget's top-left corner (vector.create(x, y), pixels); nil when the widget is not in a GUI yet.
+-- Negative or beyond the widget's size when the mouse is outside it. Scrolling is not taken into account (the widget's own rect is the origin).
+function Widget:getMousePosition(): vector?
+	local gui = self.gui
+	if gui == nil or self.ax == nil or self.ay == nil then
+		return nil
+	end
+	local p = gui:getMousePosition()
+	return vector.create(p.x - self.ax, p.y - self.ay)
 end
 
 function Widget:setScroll(y: number)
@@ -2393,6 +2408,40 @@ function GUI:_svgSweep()
 	end
 end
 
+-- Mouse position inside the window as vector.create(x, y): (0, 0) is the top-left corner, x grows right, y grows down, in the same pixel
+-- units as widget rects (so it works on HiDPI screens too). Read live from GLFW, so it is correct even before the first mouse move
+-- event; outside the window it can be negative or larger than the window size (see isMouseInWindow).
+function GUI:getMousePosition(): vector
+	local window = self.window
+	local x, y = window:getCursorPos()
+	if x == nil or y == nil then
+		return vector.create(self.mx, self.my) -- last position seen by the cursor event
+	end
+	local ww = window:getSize()
+	local fw = window:getFramebufferSize()
+	local scale = if ww > 0 then fw / ww else 1
+	return vector.create(x * scale, y * scale)
+end
+
+-- Size of the window's drawing area as vector.create(width, height) in pixels: the units of widget rects and getMousePosition
+-- (the same as app.root's size).
+function GUI:getSize(): vector
+	local w, h = self.renderer:getSize()
+	return vector.create(w or 0, h or 0)
+end
+
+-- Size of the window as the operating system reports it (GLFW "screen coordinates"; on HiDPI screens this is smaller than getSize).
+function GUI:getWindowSize(): vector
+	local w, h = self.window:getSize()
+	return vector.create(w or 0, h or 0)
+end
+
+function GUI:isMouseInWindow(): boolean
+	local p = self:getMousePosition()
+	local w, h = self.renderer:getSize()
+	return p.x >= 0 and p.y >= 0 and p.x < w and p.y < h
+end
+
 -- Calls callback(dt, time) once per rendered frame (at the start of every GUI:update, before layout). Returns a function that
 -- disconnects it. An error inside a callback is printed to stderr once and does not stop the app or the other listeners.
 function GUI:onRender(callback: (number, number) -> ...any): () -> ()
@@ -2594,6 +2643,24 @@ function App:run(step: ((dt: number) -> ())?, opts: { yield: any? }?)
 			yieldFn()
 		end
 	end
+end
+
+-- Mouse position in the window as vector.create(x, y), (0, 0) = top-left (see GUI:getMousePosition).
+function App:getMousePosition(): vector
+	return self.gui:getMousePosition()
+end
+
+-- Window drawing-area size as vector.create(w, h) in pixels (see GUI:getSize); getWindowSize is the OS size in screen coordinates.
+function App:getSize(): vector
+	return self.gui:getSize()
+end
+
+function App:getWindowSize(): vector
+	return self.gui:getWindowSize()
+end
+
+function App:isMouseInWindow(): boolean
+	return self.gui:isMouseInWindow()
 end
 
 function App:destroy()

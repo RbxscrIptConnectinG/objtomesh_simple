@@ -17,31 +17,45 @@ local VkuiContext = React.createContext(nil)
 local function RendererProvider(props)
 	-- one stable value per renderer / gui pair, so consumers only re-render when those change
 	local value = React.useMemo(function()
-		return { renderer = props.renderer, gui = props.gui }
-	end, { props.renderer, props.gui })
+		return { app = props.app }
+	end, { props.app })
 	return React.createElement(VkuiContext.Provider, { value = value }, props.children)
 end
 
 -- The Renderer of the app this component tree was mounted into.
 local function useRenderer()
 	local value = React.useContext(VkuiContext)
-	if value == nil or value.renderer == nil then
+	if value == nil or value.app.renderer == nil then
 		error(
 			"ReactVkui.useRenderer(): no renderer in this tree - mount it with ReactVkui.mount / ReactVkui.run "
 				.. "(for a plain widget target pass { renderer = app.renderer }), or wrap it in <RendererProvider renderer=...>",
 			2
 		)
 	end
-	return value.renderer
+	return value.app.renderer
 end
 
 -- The GUI object of the app (nil if none was provided).
 local function useGui()
 	local value = React.useContext(VkuiContext)
 	if value == nil then
-		error("ReactVkui.useGui(): no GUI in this tree - mount it with ReactVkui.mount / ReactVkui.run or wrap it in <RendererProvider>", 2)
+		error(
+			"ReactVkui.useGui(): no GUI in this tree - mount it with ReactVkui.mount / ReactVkui.run or wrap it in <RendererProvider>",
+			2
+		)
 	end
-	return value.gui
+	return value.app.gui
+end
+
+local function useApp()
+	local value = React.useContext(VkuiContext)
+	if value == nil then
+		error(
+			"ReactVkui.useGui(): no GUI in this tree - mount it with ReactVkui.mount / ReactVkui.run or wrap it in <RendererProvider>",
+			2
+		)
+	end
+	return value.app
 end
 
 -- Runs `callback(dt, time)` once per rendered frame and returns what it returned last (`initial` until the first frame, so the first
@@ -55,7 +69,10 @@ local function onRender(callback: (number, number) -> ...any, initial: any?): an
 	useRenderer() -- required: raises the "no renderer in this tree" error outside a mounted tree
 	local gui = useGui()
 	if gui == nil or gui.onRender == nil then
-		error("ReactVkui.onRender(): no GUI in this tree - mount it with ReactVkui.mount / ReactVkui.run or pass { gui = app.gui }", 2)
+		error(
+			"ReactVkui.onRender(): no GUI in this tree - mount it with ReactVkui.mount / ReactVkui.run or pass { gui = app.gui }",
+			2
+		)
 	end
 	local latest = React.useRef(callback)
 	latest.current = callback
@@ -75,13 +92,12 @@ local function onRender(callback: (number, number) -> ...any, initial: any?): an
 	return value
 end
 
-
 -- element -> element wrapped in the provider (unchanged when there is neither a renderer nor a gui)
-local function wrap(element, renderer, gui)
-	if renderer == nil and gui == nil then
+local function wrap(element, app)
+	if app == nil then
 		return element
 	end
-	return React.createElement(RendererProvider, { renderer = renderer, gui = gui }, element)
+	return React.createElement(RendererProvider, { app = app }, element)
 end
 
 return {
@@ -89,6 +105,7 @@ return {
 	RendererProvider = RendererProvider,
 	useRenderer = useRenderer,
 	useGui = useGui,
+	useApp = useApp,
 	onRender = onRender,
 	wrap = wrap,
 }

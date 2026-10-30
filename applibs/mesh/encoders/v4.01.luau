@@ -4,7 +4,10 @@ local advanced = mesh.advanced
 
 local version = "4.01"
 
-export type options = {}
+export type options = {
+	autoLODs: any?,
+	lodType: string?,
+}
 
 return function(ordinary_meshData: meshTypes.MeshData, options: options?): string
 	options = options or {} :: options
