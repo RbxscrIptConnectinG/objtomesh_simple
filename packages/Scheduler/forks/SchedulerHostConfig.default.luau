@@ -7,7 +7,7 @@
 * LICENSE file in the root directory of this source tree.
 ]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local LuauPolyfill = require("@pkgs/LuauPolyfill")
 type Error = LuauPolyfill.Error
 local Object = LuauPolyfill.Object

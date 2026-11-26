@@ -1,4 +1,4 @@
-local environment = require("@applibs/environment")
+local environment = require("@core/environment")
 
 local RPC = {}
 RPC.__index = RPC

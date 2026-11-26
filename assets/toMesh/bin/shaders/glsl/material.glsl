@@ -6,6 +6,7 @@
 // red channel (roughness / metalness / occlusion); the normal map is tangent space. Tangents come from screen-space derivatives,
 // so the mesh needs only positions, normals and UVs.
 #include "filters.glsl"
+#include "shadow.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D tex;          // base colour
 layout(set = 1, binding = 0) uniform sampler2D normalTex;
@@ -29,15 +30,73 @@ layout(location = 3) in vec3 vNormal;
 layout(location = 4) in vec4 vTint;     // tint without lighting
 layout(location = 5) in vec3 vLight;    // direction towards the light, object space
 
+layout(location = 6) in vec4 vShadowDyn;    // position in the clip space of the dynamic / baked shadow map
+layout(location = 7) in vec4 vShadowBaked;
+
 const float PI = 3.14159265;
+
+// ---- sun + shadows (set 5, all zero = no sun: the old lighting) --------------------------------------------------------------------------------
+bool sunLit() { return (int(sh.params.x + 0.5) & 4) != 0; }
+
+float shadowCompare(sampler2D map, vec2 uv, float ref) {
+    return textureLod(map, uv, 0.0).r >= ref ? 1.0 : 0.0;
+}
+
+// four depth comparisons blended by the sub-texel position (bilinear PCF, the maps are sampled with nearest filtering)
+float shadowBilinear(sampler2D map, vec2 uv, float ref, float texel) {
+    vec2 st = uv / texel - 0.5;
+    vec2 base = floor(st);
+    vec2 f = st - base;
+    vec2 o = (base + 0.5) * texel;
+    float a = shadowCompare(map, o, ref);
+    float b = shadowCompare(map, o + vec2(texel, 0.0), ref);
+    float c = shadowCompare(map, o + vec2(0.0, texel), ref);
+    float d = shadowCompare(map, o + vec2(texel, texel), ref);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// 1 = lit, 0 = in shadow; outside the map (or behind its far plane) counts as lit. 3x3 bilinear taps, `radius` texels apart.
+float shadowLookup(sampler2D map, vec4 clip, float bias, float texel, float radius) {
+    vec3 p = clip.xyz / clip.w;
+    vec2 uv = p.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || p.z > 1.0) return 1.0;
+    float ref = p.z - bias;
+    float sum = 0.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            sum += shadowBilinear(map, uv + vec2(float(i), float(j)) * texel * radius, ref, texel);
+        }
+    }
+    return sum / 9.0;
+}
+
+// ndl: cosine between the (geometric) normal and the sun; the bias grows on slopes
+float sunVisibility(float ndl) {
+    int flags = int(sh.params.x + 0.5);
+    if (ndl <= 0.0 || (flags & 3) == 0) return 1.0;
+    float slope = 1.0 + 3.0 * (1.0 - ndl);
+    float v = 1.0;
+    if ((flags & 1) != 0) v = min(v, shadowLookup(shadowDynTex, vShadowDyn, sh.params.y * slope, sh.params.z, sh.params2.x));
+    if ((flags & 2) != 0) v = min(v, shadowLookup(shadowBakedTex, vShadowBaked, sh.params2.z * slope, sh.params.w, sh.params2.y));
+    return mix(1.0, v, sh.sunColor.a);
+}
 
 vec4 shade() {
     vec4 base = sampleFiltered(tex, vUV, pcf.mode);
-    if ((pcf.flags & 47u) == 0u) return base * vColor;
+    bool sun = sunLit();
+    if ((pcf.flags & 47u) == 0u) {
+        if (!sun) return base * vColor;
+        vec3 Ns = normalize(vNormal);
+        if (!gl_FrontFacing) Ns = -Ns;
+        float ndl0 = max(dot(Ns, normalize(vLight)), 0.0);
+        vec3 lit = sh.ambient.rgb + sh.sunColor.rgb * (ndl0 * sunVisibility(ndl0));
+        return vec4(base.rgb * vTint.rgb * lit, base.a * vTint.a);
+    }
 
     vec4 albedo = base * vTint;
     vec3 N = normalize(vNormal);
     if (!gl_FrontFacing) N = -N;
+    vec3 Ng = N; // geometric normal (the normal map below changes N)
 
     if ((pcf.flags & 1u) != 0u) {
         // cotangent frame from derivatives (negated: Vulkan's dFdy points down the framebuffer)
@@ -78,7 +137,10 @@ vec4 shade() {
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
     vec3 spec = min(D * G * F * PI / (4.0 * ndv), vec3(8.0));
     vec3 diffuse = albedo.rgb * (1.0 - metal) * ndl;
-    vec3 ambient = (albedo.rgb * (1.0 - metal) * 0.3 + F0 * 0.12) * ao;
+    vec3 ambC = sun ? sh.ambient.rgb : vec3(0.3);
+    vec3 ambient = (albedo.rgb * (1.0 - metal) * ambC + F0 * ambC * 0.4) * ao;
+    vec3 direct = diffuse * ao + spec * ndl;
+    direct *= sun ? sh.sunColor.rgb * sunVisibility(max(dot(Ng, L), 0.0)) : vec3(0.85);
 
-    return vec4(ambient + 0.85 * (diffuse * ao + spec * ndl), albedo.a);
+    return vec4(ambient + direct, albedo.a);
 }

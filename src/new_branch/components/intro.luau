@@ -1,31 +1,32 @@
-local fs = zune.fs
+const fs = zune.fs
 
-local react = require("@pkgs/React")
-local reactReflex = require("@pkgs/ReactReflex")
+const react = require("@pkgs/React")
+const reactReflex = require("@pkgs/ReactReflex")
 
-local e = react.createElement
+const e = react.createElement
 
-local theme = require("@toMesh/theme")
+const theme = require("@toMesh/theme")
 
-local props, state = {}, {}
+const props, state = {}, {}
 
 export type props = {}
 export type state = {}
 
 return function(props: props, state: state)
-	local producer = reactReflex.useProducer()
-	local selected = reactReflex.useSelector(function(state)
+	const producer = reactReflex.useProducer()
+	const selected = reactReflex.useSelector(function(state)
 		return state.intro.transparency
 	end)
 	if selected >= 3 then
 		return nil
 	end
+
 	return e("Frame", {
 		size = { 1, 0, 1, 0 },
 		color = { 0, 0, 0, 1 },
 		anchor = { 0.5, 0.5 },
 		position = { 0.5, 0, 0.5, 0 },
-		backgroundTransparency = math.clamp(1 - selected, 0, 1),
+		backgroundTransparency = 1,
 		transparencyMethod = "dither",
 		shaders = {
 			["chromatic.glsl"] = {

@@ -9,7 +9,7 @@
  * @flow
 ]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local LuauPolyfill = require("@pkgs/LuauPolyfill")
 type Function = (...any) -> ...any
 type Error = LuauPolyfill.Error

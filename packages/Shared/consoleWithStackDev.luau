@@ -5,7 +5,7 @@
 * This source code is licensed under the MIT license found in the
 * LICENSE file in the root directory of this source tree.
 ]]
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local LuauPolyfill = require("@pkgs/LuauPolyfill")
 local console = LuauPolyfill.console
 local Array = LuauPolyfill.Array

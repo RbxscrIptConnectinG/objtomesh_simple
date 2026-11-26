@@ -9,7 +9,7 @@
  * @flow
  ]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local LuauPolyfill = require("@pkgs/LuauPolyfill")
 local Object = LuauPolyfill.Object
 -- ROBLOX: use patched console from shared

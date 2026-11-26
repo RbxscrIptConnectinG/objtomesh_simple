@@ -9,7 +9,7 @@
  * @flow
 ]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local ReactElementType = require("@pkgs/Shared")
 -- ROBLOX deviation: ReactElement is defined at the top level of Shared along
 -- with the rest of the ReactTypes

@@ -1,8 +1,8 @@
 --!strict
 -- rbxm/dump.luau - Looking inside a decoded Document.
 --
---   local Rbxm = require("@applibs/rbxm")
---   local Dump = require("@applibs/rbxm/dump")
+--   local Rbxm = require("@core/rbxm")
+--   local Dump = require("@core/rbxm/dump")
 --
 --   local doc = Rbxm.decode(fs.readFile("AssetImporter.rbxm", true))
 --   print(Dump.summary(doc, { maxDepth = 2 }))           -- counts, signature chunks, an indented tree
@@ -234,7 +234,9 @@ function Dump.summary(doc: Types.Document, options: SummaryOptions?): string
 	if bytecodeScripts + sourceScripts > 0 then
 		table.insert(
 			lines,
-			`scripts: {commas(bytecodeScripts)} compiled bytecode, {commas(sourceScripts)} source text ({commas(scriptBytes)} bytes)`
+			`scripts: {commas(bytecodeScripts)} compiled bytecode, {commas(sourceScripts)} source text ({commas(
+				scriptBytes
+			)} bytes)`
 		)
 	end
 
@@ -345,7 +347,10 @@ function Dump.files(doc: Types.Document, options: FilesOptions?): { File }
 					end
 					table.insert(out, {
 						path = `{base}.strings.txt`,
-						data = `-- Luau bytecode version {info.version}, {#info.strings} strings\n{table.concat(escaped, "\n")}\n`,
+						data = `-- Luau bytecode version {info.version}, {#info.strings} strings\n{table.concat(
+							escaped,
+							"\n"
+						)}\n`,
 					})
 				end
 			end

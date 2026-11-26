@@ -14,7 +14,7 @@ local arguments = process.args
 
 local sift = require("@pkgs/Sift")
 
-local environment = require("@applibs/environment")
+local environment = require("@core/environment")
 
 print("cwd:", process.cwd())
 
@@ -58,7 +58,7 @@ print("cwd:", process.cwd())
 	return
 end]]
 
-local meshUtils = require("@applibs/mesh")
+local meshUtils = require("@core/mesh")
 
 local APP_TYPES = require("./types")
 local APP_COORDINATION = require("./coordination")

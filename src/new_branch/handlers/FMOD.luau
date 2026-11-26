@@ -1,11 +1,16 @@
-local fmod = require("@libs/luau/FMOD")
+const fmod = require("@libs/luau/framework/fmod")
+const env = require("@core/environment")
+const coordination = require("@toMesh/utils/coordination")
 
-local handler = {}
+const handler = {}
 handler.__index = handler
 
 function handler.new()
-	local self = setmetatable({}, handler)
-	self.system = fmod.new({ logging = false, library = "./libs/bin/fmod.dll" })
+	const self = setmetatable({}, handler)
+	self.system = fmod.new({
+		logging = false,
+		library = env.IsNotCompiled and "./libs/bin/fmod.dll" or zune.fs.path.join(coordination.bin, "fmod.dll"),
+	})
 
 	return self
 end

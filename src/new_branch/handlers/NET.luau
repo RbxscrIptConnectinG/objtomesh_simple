@@ -1,11 +1,12 @@
-local sift = require("@pkgs/Sift")
-local net = zune.net
-local serde = zune.serde
+const sift = require("@pkgs/Sift")
+const net = zune.net
+const serde = zune.serde
 
-local NETWORK = {}
+const NETWORK = {}
 NETWORK.__index = NETWORK
 NETWORK.__type = "NETWORK_HANDLER"
 
+-- my old style of typechecking, don't mind it.
 export type NETWORK<T...> = {
 	defaultHeaders: {
 		[string]: any,
@@ -27,7 +28,7 @@ NETWORK.defaultHeaders = {
 	["X-GitHub-Api-Version"] = "2026-03-10",
 }
 NETWORK.APIs = {
-	main = "https://api.github.com/repos/RbxscrIptConnectinG/objtomesh_simple",
+	main = "https://api.github.com/repos/github/dmca",
 }
 NETWORK.requests = {
 	stars = {
@@ -46,9 +47,8 @@ NETWORK.requests = {
 
 function NETWORK.processRequest<T...>(self: NETWORK<T...>, name: string)
 	--
-	local request = self.requests[name]
-
-	local output = net.http.request(request.host, request.options)
+	const request = self.requests[name]
+	const output = net.http.request(request.host, request.options)
 
 	local grab = output
 	for index = 1, #request.grab do
@@ -65,7 +65,7 @@ function NETWORK.processRequest<T...>(self: NETWORK<T...>, name: string)
 end
 
 function NETWORK.new<T...>(): NETWORK<T...>
-	local self = setmetatable({}, NETWORK)
+	const self = setmetatable({}, NETWORK)
 
 	self.repo = {
 		stars = self:processRequest("stars"),

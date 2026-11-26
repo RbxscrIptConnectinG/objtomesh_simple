@@ -13,7 +13,7 @@
 	* limitations under the License.
 ]]
 --!strict
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local console = require("./console")
 
 -- ROBLOX DEVIATION: Initialize state to a singleton that warns on access and errors on assignment

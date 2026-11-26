@@ -1,5 +1,5 @@
 return {
 	equalObjects = require("@self/equalObjects"),
-	func = require("@self/func"),
+	func = require("@self/something"),
 	isEmpty = require("@self/isEmpty"),
 }

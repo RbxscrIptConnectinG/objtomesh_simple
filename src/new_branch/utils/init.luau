@@ -1,6 +1,6 @@
 return function(app)
 	return {
-		fileManip = require("@self/fileManip").new(app),
+		filesystem = require("@self/filesystem"),
 		coordination = require("@self/coordination"),
 	}
 end

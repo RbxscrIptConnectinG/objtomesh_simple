@@ -9,7 +9,7 @@
 
 -- ROBLOX deviation: return an initializer function instead of the module itself
 -- for easier dependency injection with unstable_mock
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 return function(hostConfig)
 	local describeError = require("@pkgs/Shared").describeError
 

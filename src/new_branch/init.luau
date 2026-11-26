@@ -1,26 +1,29 @@
-local serde = zune.serde
-local fs = zune.fs
-local process = zune.process
-local net = zune.net
+const serde = zune.serde
+const fs = zune.fs
+const process = zune.process
+const net = zune.net
 
-local sift = require("@pkgs/Sift")
-local environment = require("@applibs/environment")
-local types = require("@self/types")
-local promise = require("@pkgs/Promise")
+const sift = require("@pkgs/Sift")
+const environment = require("@core/environment")
+const types = require("@self/types")
+const promise = require("@pkgs/Promise")
 
-local app = {} :: types.App
-app.mesh = require("@applibs/mesh")
+const app = {}
+app.mesh = require("@core/mesh")
 app.utils = require("@self/utils")(app)
+
+const cur_date = zune.time.date.now()
+const cur_uni_time = cur_date:toUniversalTime()
+
+const IsSpooky = cur_uni_time.month == 10 and cur_uni_time.day == 31
 
 promise
 	.try(function()
-		do
-			local __settingsPath = fs.path.join(app.utils.coordination.SYSTEM.CORE, "settings.json")
-			local __settingsValid = fs.stat(__settingsPath).kind == "file"
+		app.utils.filesystem:init()
+		app.utils.filesystem:unpack():bin()
+		app.utils.filesystem:unpack():settings()
 
-			app.settings = __settingsValid and serde.json5.decode(fs.readFileSync(__settingsPath))
-				or fs.embedFile(`{app.utils.coordination.EMBEDDED.ASSETS}/json/settings.json`)
-		end
+		app.settings = app.utils.filesystem:read():settings()
 		app.handlers = {}
 	end)
 	:andThen(function()
@@ -42,8 +45,6 @@ promise
 					},
 				},
 			})
-
-			app.handlers.RPC:run()
 		end
 	end)
 	:andThen(function()
@@ -51,13 +52,15 @@ promise
 		--local result = app.handlers.CLI(app, process.args)
 		app.handlers.FMOD = require("@self/handlers/FMOD").new()
 		app.handlers.UI = require("@self/handlers/UI").new(app)
+		app.handlers.RPC:run()
 		app.handlers.UI:run()
+
 		app.handlers.FMOD.system:close()
 
 		app.handlers.RPC:close()
 	end)
 	:catch(function(err)
-		print("bro, i fucked up.")
+		print(not IsSpooky and "bro, i fucked up." or "BOOO!... collect my errors. happy halloween btw.")
 		print(err)
 		pcall(function(...)
 			if app then

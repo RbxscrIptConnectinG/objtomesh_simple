@@ -13,7 +13,7 @@
 -- `Object.defineProperties` to ensure that properties are modifiable. In Lua,
 -- these operations are as simple as assigning to functions.
 -- ROBLOX: use patched console from shared
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local console = require("./console")
 
 -- Helpers to patch console.logs to avoid logging during side-effect free

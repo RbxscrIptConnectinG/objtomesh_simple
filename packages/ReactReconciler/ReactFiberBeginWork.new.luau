@@ -18,7 +18,7 @@ local function unimplemented(message: string)
 	error("FIXME (roblox): " .. message .. " is unimplemented", 2)
 end
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 
 local __DEV__ = environment.__DEV__ :: boolean
 local __DISABLE_ALL_WARNINGS_EXCEPT_PROP_VALIDATION__ =

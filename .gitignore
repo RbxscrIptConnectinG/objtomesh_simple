@@ -1,3 +1,11 @@
+# bullshit testing, nothing much.
+
 *.exe
 build
-.vscode
+.DEBUG_ENV
+.real_fuckin_old_build
+.__*
+to_mic.test.luau
+mesh_test
+
+vkui_mic_apo*

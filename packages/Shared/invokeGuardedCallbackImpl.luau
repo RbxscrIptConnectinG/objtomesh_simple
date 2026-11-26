@@ -9,7 +9,7 @@
  * @flow
  ]]
 -- local invariant = require(script.Parent.invariant)
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local describeError = require("./ErrorHandling.roblox").describeError
 
 -- deviation: with flow types stripped, it's easier to use varargs directly

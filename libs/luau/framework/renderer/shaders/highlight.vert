@@ -1,0 +1,14 @@
+#version 450
+layout(location = 0) in vec3 inPos;
+layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUV;
+layout(push_constant) uniform PC {
+    vec4 c0; vec4 c1; vec4 c2; vec4 c3;   // MVP columns
+    vec3 light;
+    vec4 color;                            // r = 1 for the highlighted model, 0 for a model that may hide it (see highlight.frag)
+} pc;
+layout(location = 0) out vec4 vColor;
+void main() {
+    gl_Position = pc.c0 * inPos.x + pc.c1 * inPos.y + pc.c2 * inPos.z + pc.c3;
+    vColor = pc.color;
+}

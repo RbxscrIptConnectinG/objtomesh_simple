@@ -10,7 +10,7 @@
  ]]
 -- Unknown globals fail type checking (see "Unknown symbols" section of
 -- https://roblox.github.io/luau/typecheck.html)
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local exports = {}
 
 -- Filter certain DOM attributes (e.g. src, href) if their values are empty strings.

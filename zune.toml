@@ -1,7 +1,12 @@
 # Zune Configuration
 
+[workspace]
+cwd = "."
+embed_root = "./"
+
 # Debug settings
 #  This affects the way Zune handles errors and debug information.
+
 [runtime.debug]
 detailed_error = true
 

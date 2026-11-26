@@ -14,7 +14,7 @@
 	* limitations under the License.
 ]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local LuauPolyfill = require("@pkgs/LuauPolyfill")
 local ReactSymbols = require("@pkgs/Shared").ReactSymbols
 

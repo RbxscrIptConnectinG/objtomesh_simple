@@ -9,7 +9,7 @@
  * @flow
 ]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local initializeScheduler = require("@self/Scheduler")
 
 local function onlyInTestError(functionName: string)

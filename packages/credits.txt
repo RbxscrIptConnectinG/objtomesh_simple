@@ -1,2 +1,0 @@
-sift = "https://github.com/cxmeel/sift"
-cryptography = "https://github.com/daily3014/rbx-cryptography"

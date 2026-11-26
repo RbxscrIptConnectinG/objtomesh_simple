@@ -22,7 +22,7 @@
 	* React depends on Shared
 	* Shared has no intra-workspace dependencies (no cycles)
 ]]
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local console = require("@pkgs/LuauPolyfill").console
 local function onlyInTestError(functionName: string)
 	return function()

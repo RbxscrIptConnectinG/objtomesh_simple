@@ -18,7 +18,7 @@
 -- console.warn and console.error into the code
 -- Instead of using `LuauPolyfill.console`, React internals should use this
 -- wrapper to be able to use consoleWithStackDev in dev mode
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local LuauPolyfill = require("@pkgs/LuauPolyfill")
 local console = LuauPolyfill.console
 local consoleWithStackDev = require("./consoleWithStackDev")

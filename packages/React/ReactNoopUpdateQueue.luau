@@ -7,7 +7,7 @@
  ]]
 
 -- ROBLOX: use patched console from shared
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local console = require("@pkgs/Shared").console
 
 local didWarnStateUpdateForUnmountedComponent = {}

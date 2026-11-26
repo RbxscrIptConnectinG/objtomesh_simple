@@ -1,26 +1,10 @@
-local fs = zune.fs
-local environment = require("@applibs/environment")
-local c = {
-	UNCOMPILED = {
-		ASSETS = "./assets/toMesh",
-		BINS = "./libs/bin",
-	},
-	EMBEDDED = {
-		ROOT = "../..",
-		ASSETS = "../../assets/toMesh",
-		BINS = "../../libs/bin",
-	},
+const fs = zune.fs
+const env = require("@core/environment")
+const shared = require("@core/shared_coordination")
 
-	SYSTEM = {
-		CORE = fs.path.join(environment.RootPath, "objtomesh"),
-		BINS = fs.path.join(environment.RootPath, `bin`),
-	},
+const join = fs.path.join
+
+return {
+	bin = shared.bin,
+	root = join(env.RootPath, "toMesh"),
 }
-c.UNCOMPILED.SHADERS = `{c.UNCOMPILED.ASSETS}/bin/shaders`
-
-c.EMBEDDED.SHADERS = `{c.EMBEDDED.ASSETS}/bin/shaders`
-
-c.SYSTEM.INPUT = `{c.SYSTEM.CORE}/obj`
-c.SYSTEM.OUTPUT = `{c.SYSTEM.CORE}/mesh`
-
-return c

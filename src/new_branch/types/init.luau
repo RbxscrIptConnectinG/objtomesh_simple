@@ -1,4 +1,4 @@
-local types = require("@applibs/types")
+const types = require("@core/types")
 
 export type Utils = {
 	coordination: { any },

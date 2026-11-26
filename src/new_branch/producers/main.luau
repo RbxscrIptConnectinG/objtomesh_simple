@@ -1,5 +1,5 @@
-local sift = require("@pkgs/Sift")
-local reflex = require("@pkgs/Reflex")
+const sift = require("@pkgs/Sift")
+const reflex = require("@pkgs/Reflex")
 
 export type state = {
 	intro: {
@@ -18,7 +18,7 @@ return reflex.createProducer({
 	},
 }, {
 	setIntroTransparency = function(state: state, value: number)
-		local nextState = sift.Dictionary.copyDeep(state)
+		const nextState = sift.Dictionary.copyDeep(state)
 		nextState.intro.transparency = math.clamp(value, 0, 3)
 
 		nextState.intro.ended = nextState.intro.transparency >= 1

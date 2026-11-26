@@ -1,5 +1,5 @@
 local fs = zune.fs
-local environment = require("@applibs/environment")
+local environment = require("@core/environment")
 local c = {
 	VSCODE = {
 		ASSETS = "./assets/toMesh",

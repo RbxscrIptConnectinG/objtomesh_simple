@@ -8,7 +8,7 @@
  *
  * @flow
 ]]
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local ReactInternalTypes = require("./ReactInternalTypes")
 type FiberRoot = ReactInternalTypes.FiberRoot
 type ReactPriorityLevel = ReactInternalTypes.ReactPriorityLevel

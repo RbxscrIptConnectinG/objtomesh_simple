@@ -8,7 +8,7 @@
  * @flow
 ]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local __DEV__ = environment.__DEV__ :: boolean
 local flowtypes = require("@pkgs/Shared")
 type React_Component<Props, State> = flowtypes.React_Component<Props, State>

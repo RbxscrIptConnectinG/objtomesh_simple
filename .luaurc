@@ -1,6 +1,6 @@
 {
     "aliases": {
-        "applibs": "./applibs",
+        "core": "./core",
         "libs": "./libs",
         "pkgs": "./packages",
         "toMesh": "./src/new_branch"

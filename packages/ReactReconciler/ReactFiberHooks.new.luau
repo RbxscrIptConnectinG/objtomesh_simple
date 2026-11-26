@@ -9,7 +9,7 @@
  * @flow
 ]]
 -- FIXME (roblox): remove this when our unimplemented
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local function unimplemented(message: string)
 	print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
 	print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")

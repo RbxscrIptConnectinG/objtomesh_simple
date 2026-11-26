@@ -1,0 +1,223 @@
+--!strict
+--[[
+	scene/render.luau - draws a World (or a plain table scene) into a pixel rect of the renderer. Called by the ViewportFrame element.
+
+	Drawing order: models without shaders share one depth buffer and occlude each other (transparent ones are drawn last, far to near).
+	Transparent models and models WITH shaders come after those, together far to near (by the middle of their geometry), so a transparent model in front of a model
+	with shaders blends over it. A model with shaders gets its own layer, which first receives the depth of the opaque models, so those hide it where they are in front.
+	Highlights are drawn after all models of the view (Renderer:drawHighlight: a fill over the model and a smooth round outline around it, in a layer of their own).
+	Models in front hide a highlight with depthMode "Occluded" (the fill and the outline), "AlwaysOnTop" highlights are over everything.
+	Lighting is per model and ignores non-uniform scaling of the normals (use a uniform size when it matters).
+	With a sun (scene.sun, see entities/sun.luau) the models are lit by it per pixel and shadowed (shadows.luau); without one the old lighting is used.
+	scene.environment (entities/environment.luau) sets the ambient light, the shadow quality and the ambient occlusion, which darkens the ambient light of the opaque
+	models (Renderer:drawOcclusion, drawn before the models).
+]]
+
+const Camera = require("./entities/camera")
+const Light = require("./entities/light")
+const Model = require("./entities/model")
+const Sun = require("./entities/sun")
+const Environment = require("./entities/environment")
+const Matrix = require("./matrix")
+const Shadows = require("./shadows")
+
+-- Callbacks the UI hands to render(): they know how to resolve textures, interpolation names and so on.
+export type RenderHooks = {
+	texture: (value: any) -> any,
+	interpolation: (value: any) -> number,
+	method: (value: any) -> string,
+	highlight: (value: any) -> any,
+	material: (object: any, camera: { number }) -> any, -- maps / values of one model -> material table of drawModel (nil = none)
+	defaultInterpolation: number,
+}
+
+type DrawItem = {
+	source: any, -- the model table (Model or plain table); also the key of its layer history
+	model: Model.Model,
+	mvp: Matrix.Matrix,
+	world: Matrix.Matrix, -- model -> world
+	shadow: any?, -- the `shadow` argument of drawModel (only with a sun)
+	light: { number },
+	camera: { number }, -- camera position in the model's space (for specular)
+	color: { number },
+	alpha: number,
+	depth: number, -- distance along the camera's look direction
+	effects: { any }?,
+}
+
+const module = {}
+
+--[[
+	Draws `sc` (a World or a plain table { camera =, light =, objects = }) into the pixel rect (x, y, w, h) with renderer:drawModel / beginLayer.
+	hooks: see RenderHooks. Returns the number of models drawn.
+]]
+function module.render(renderer: any, sc: any, x: number, y: number, w: number, h: number, hooks: RenderHooks): number
+	if w <= 0 or h <= 0 then
+		return 0
+	end
+	const camera = Camera.from(sc.camera)
+	const light = Light.from(sc.light)
+	const aspect = w / math.max(h, 1)
+	const viewProj = camera:viewProjection(aspect)
+	const camCf = camera.cframe
+	const camPos, camLook = camCf.Position, camCf.LookVector
+	-- a sun replaces the light: it lights with ambient + shadows (shadows.luau); without one the old lighting stays
+	const sun = Sun.from(sc.sun) -- (a default sun when there is none; sunOn says whether it counts)
+	const sunOn = sc.sun ~= nil and sun.enabled
+	const lightDir = if sunOn then sun:direction() else light:worldDirection(camCf)
+
+	const plain: { DrawItem } = {}
+	const blended: { DrawItem } = {}
+	const layered: { DrawItem } = {}
+	const objects: { any } = sc.objects or {}
+	for _, source in objects do
+		const obj = Model.from(source) -- a Model is used as it is; a plain table is read into a temporary one
+		if obj.visible and obj.model ~= nil then
+			const cf = obj.cframe
+			const objLight = cf:VectorToObjectSpace(lightDir)
+			const camLocal = obj:toModelSpace(camPos)
+			const color = obj.color
+			const alpha = obj:getAlpha()
+			const worldMatrix = obj:getMatrix()
+			const sphere = Shadows.sphere(obj)
+			const item: DrawItem = {
+				source = source,
+				model = obj,
+				mvp = Matrix.mul(viewProj, worldMatrix),
+				world = worldMatrix,
+				shadow = nil,
+				light = { objLight.x, objLight.y, objLight.z },
+				camera = { camLocal.x, camLocal.y, camLocal.z },
+				color = { color[1], color[2], color[3], alpha },
+				alpha = alpha,
+				depth = vector.dot((if sphere ~= nil then sphere.center else cf.Position) - camPos, camLook), -- the middle of the geometry, not the model's origin
+				effects = nil,
+			}
+			if obj.shaders ~= nil then
+				const list = renderer:effectsFor(obj.shaders)
+				if #list > 0 then
+					item.effects = list
+				end
+			end
+			if item.effects ~= nil then
+				table.insert(layered, item)
+			elseif alpha < 1 then
+				table.insert(blended, item)
+			else
+				table.insert(plain, item)
+			end
+		end
+	end
+
+	if sunOn then
+		const all: { any } = {}
+		for _, list in { plain, blended, layered } do
+			for _, item in list do
+				table.insert(all, item)
+			end
+		end
+		const frame = Shadows.prepare(renderer, sc, sun, all)
+		if frame ~= nil then
+			-- ambient occlusion of the opaque models (before any model is drawn: it is an offscreen image the model shaders read)
+			local occlusion: any = nil
+			const settings = Environment.from(sc.environment):occlusion()
+			if settings ~= nil and #plain > 0 then
+				const models: { any } = {}
+				for _, item in plain do
+					table.insert(models, { model = item.model.model, mvp = item.mvp, doubleSided = item.model.doubleSided })
+				end
+				occlusion = renderer:drawOcclusion(x, y, w, h, models, {
+					tanHalfY = math.tan(math.rad(camera.fov) / 2), far = camera.far,
+					radius = settings.radius, intensity = settings.intensity, power = settings.power, bias = settings.bias,
+					samples = settings.samples, blur = settings.blur,
+				})
+			end
+			const opaque: { [any]: boolean } = {}
+			for _, item in plain do
+				opaque[item] = true
+			end
+			for _, item in all do
+				item.shadow = Shadows.shadowFor(frame, item.model, item.world, if opaque[item] then occlusion else nil)
+			end
+		end
+	end
+
+	const function farToNear(a: DrawItem, b: DrawItem): boolean
+		return a.depth > b.depth
+	end
+
+	local drawn = 0
+	-- clear: what is reset in the view before the model: "all" (depth + stencil: the first model), "none" (keep the depth, so models occlude each other).
+	-- pass: nil | "depth" (only the model's depth, see Renderer:drawModel)
+	const function draw(item: DrawItem, clear: string, pass: string?)
+		const obj = item.model
+		const texture = hooks.texture(obj.texture)
+		const interp = if obj.interpolation ~= nil then hooks.interpolation(obj.interpolation) else hooks.defaultInterpolation
+		renderer:drawModel(
+			obj.model, x, y, w, h, item.mvp, item.light, item.color, texture, obj.doubleSided,
+			interp, hooks.method(obj.transparencyMethod), nil, clear, hooks.material(item.source, item.camera), item.shadow, pass
+		)
+		if pass == nil then
+			drawn += 1
+		end
+	end
+
+	-- 1. opaque models without shaders share the depth buffer
+	local first = true
+	for _, item in plain do
+		draw(item, if first then "all" else "none", nil)
+		first = false
+	end
+	-- 2. transparent models and models with shaders, all together far to near (painter's order): a transparent model in front of a model with shaders is
+	--    drawn after that model's layer and blends over it; one behind it is drawn before and the layer covers it
+	const later: { DrawItem } = {}
+	for _, list in { blended, layered } do
+		for _, item in list do
+			table.insert(later, item)
+		end
+	end
+	table.sort(later, farToNear)
+	for _, item in later do
+		if item.effects == nil then
+			draw(item, if first then "all" else "none", nil)
+			first = false
+		else
+			renderer:beginLayer({ x, y, w, h }, item.effects, item.source) -- a fresh layer has a fresh depth buffer ...
+			local clean = true
+			for _, other in plain do -- ... that first receives the depth of the opaque models, so those hide the parts of this model that are behind them
+				draw(other, if clean then "all" else "none", "depth")
+				clean = false
+			end
+			draw(item, if clean then "all" else "none", nil)
+			renderer:endLayer()
+			-- the layer is pasted over the view without depth: put the model's depth into the main buffer too, so models drawn after it (closer ones) are tested against it
+			draw(item, if first then "all" else "none", "depth")
+			first = false
+		end
+	end
+	-- 3. highlights come after ALL models of the view, each in a layer of its own that is pasted over the picture. The other models go into its mask, so those in
+	--    front hide it ("Occluded"); with "AlwaysOnTop" nothing hides it.
+	const everything: { DrawItem } = {}
+	for _, list in { plain, blended, layered } do
+		for _, item in list do
+			table.insert(everything, item)
+		end
+	end
+	for _, item in everything do
+		const highlight = hooks.highlight(item.model.highlight)
+		if highlight ~= nil then
+			const occluders: { any } = {}
+			if not highlight.onTop then
+				for _, other in everything do
+					if other ~= item then
+						table.insert(occluders, { model = other.model.model, mvp = other.mvp, doubleSided = other.model.doubleSided })
+					end
+				end
+			end
+			renderer:drawHighlight(item.model.model, x, y, w, h, item.mvp, highlight, item.model.doubleSided, occluders, item.source)
+		end
+	end
+	return drawn
+end
+
+return module

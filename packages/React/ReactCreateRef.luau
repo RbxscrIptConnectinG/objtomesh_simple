@@ -8,7 +8,7 @@
  * @flow
 *]]
 
-local environment = require("@applibs/react_environment")
+local environment = require("@core/react_environment")
 local ReactTypes = require("@pkgs/Shared")
 type RefObject = ReactTypes.RefObject
 

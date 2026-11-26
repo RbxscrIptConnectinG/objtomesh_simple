@@ -6,7 +6,7 @@
 --   inst.properties.Anchored = Value.Bool(true)
 
 local Types = require("./types")
-local CFrame = require("@applibs/cframe")
+local CFrame = require("@core/cframe")
 
 type Value = Types.Value
 type Instance = Types.Instance

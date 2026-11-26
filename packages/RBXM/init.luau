@@ -2,7 +2,7 @@
 -- rbxm - Binary Roblox model / place files (.rbxm, .rbxl) -> a typed instance
 -- tree and back. Spec: https://dom.rojo.space/binary.html
 --
---   local Rbxm = require("@applibs/rbxm")
+--   local Rbxm = require("@core/rbxm")
 --
 -- ── READ ─────────────────────────────────────────────────────────────────
 --
@@ -42,7 +42,7 @@
 -- than the spec page (they're skipped with a warning). `Capabilities`
 -- (SecurityCapabilities, 0x21) is handled but assumed to share Int64's layout.
 --
--- Rbxm.Dump (also require("@applibs/rbxm/dump")) turns a Document into a text
+-- Rbxm.Dump (also require("@core/rbxm/dump")) turns a Document into a text
 -- summary or a list of { path, data } script files; it does no file IO itself.
 
 local Types = require("@self/types")
