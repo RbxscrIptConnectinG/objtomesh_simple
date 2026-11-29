@@ -294,7 +294,7 @@ end
 
 --[[
 	Per frame, called by render.luau when the scene has a sun: decides which models cast into the dynamic map, fits it, hands the casters and the sun data to the
-	shadow context. items: { { source, model = Model, world = Matrix } }. Returns the frame data for shadowFor (nil: shadows are not available, no sun lighting).
+	shadow context. items: { { source, model = Model, world = Matrix, lod = number?, pose = Pose? } } (lod / pose: the level of detail and the pose the model is drawn with, so its shadow matches). Returns the frame data for shadowFor (nil: shadows are not available, no sun lighting).
 ]]
 function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }): Frame?
 	const env = Environment.from(sc.environment)
@@ -354,7 +354,7 @@ function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }): F
 			dynBias = env.bias / f.dz
 			dynSlope = SLOPE_SAFETY * (2 * f.half / ctx.dyn.size) / f.dz * (env.softness + 1) -- depth change over the filter's reach on a 45 degree slope
 			for _, item in dynamic do
-				table.insert(casters, { model = item.model.model, matrix = Matrix.mul(f.matrix, item.world), alpha = item.model:getAlpha() })
+				table.insert(casters, { model = item.model.model, matrix = Matrix.mul(f.matrix, item.world), alpha = item.model:getAlpha(), lod = item.lod, pose = item.pose })
 			end
 		end
 	end

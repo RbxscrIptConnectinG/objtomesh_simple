@@ -1,6 +1,6 @@
 --!strict
 --[[
-	png.luau - PNG decoder
+	png.luau - PNG decoder and a small encoder (png.encode(width, height, rgba) -> file bytes, see below)
 
 	const width, height, rgba = png.decode(fileContents)       -- rgba: buffer, width*height*4 bytes (RGBA8, non-premultiplied, top row first)
 
@@ -992,6 +992,60 @@ function png.decodeEx(data: string | buffer, options: DecodeOptions?): Image
 		image.frames = frames
 	end
 	return image
+end
+
+const function writeBE32(b: buffer, o: number, v: number)
+	buffer.writeu8(b, o, bit32.band(bit32.rshift(v, 24), 255))
+	buffer.writeu8(b, o + 1, bit32.band(bit32.rshift(v, 16), 255))
+	buffer.writeu8(b, o + 2, bit32.band(bit32.rshift(v, 8), 255))
+	buffer.writeu8(b, o + 3, bit32.band(v, 255))
+end
+
+-- Writes one chunk (length, type, data already in place at at + 8, CRC) and returns the offset after it.
+const function sealChunk(out: buffer, at: number, kind: string, dataLength: number): number
+	writeBE32(out, at, dataLength)
+	buffer.writestring(out, at + 4, kind)
+	writeBE32(out, at + 8 + dataLength, crc32(out, at + 4, 4 + dataLength))
+	return at + 12 + dataLength
+end
+
+--[[
+	Encoder: RGBA8 (not premultiplied, top row first) -> the bytes of a PNG file (colour type 6, 8 bits, no filter, no interlacing). Uses zune.serde.zlib; level = zlib's (default: its own).
+	const file = png.encode(width, height, rgba, level?)      -- then zune.fs.writeFileSync(path, file)
+	No filter keeps it fast on big pictures (a 4K screenshot is one buffer copy per row); the files are somewhat bigger than from an encoder that tries filters.
+]]
+function png.encode(width: number, height: number, rgba: buffer, level: number?): buffer
+	if width < 1 or height < 1 or width ~= math.floor(width) or height ~= math.floor(height) then
+		error("png.encode: width and height must be whole numbers above 0", 2)
+	end
+	const rowBytes = width * 4
+	if buffer.len(rgba) < rowBytes * height then
+		error(`png.encode: the pixel buffer holds {buffer.len(rgba)} bytes, {rowBytes * height} are needed for {width} x {height}`, 2)
+	end
+	const zlib = zune.serde and zune.serde.zlib
+	if not zlib then
+		error("png.encode: zune.serde.zlib is unavailable", 2)
+	end
+	const raw = buffer.create(height * (rowBytes + 1)) -- every row: a filter byte (0 = none) + the pixels
+	for y = 0, height - 1 do
+		buffer.copy(raw, y * (rowBytes + 1) + 1, rgba, y * rowBytes, rowBytes)
+	end
+	const packed = (zlib.compress :: (buffer, { level: number? }?) -> buffer)(raw, if level ~= nil then { level = level } else nil)
+	const n = buffer.len(packed)
+	const out = buffer.create(8 + (12 + 13) + (12 + n) + 12)
+	for i, byte in { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A } do
+		buffer.writeu8(out, i - 1, byte)
+	end
+	writeBE32(out, 16, width)
+	writeBE32(out, 20, height)
+	buffer.writeu8(out, 24, 8) -- bit depth
+	buffer.writeu8(out, 25, 6) -- colour type: RGBA
+	-- compression, filter and interlace methods: 0 (the buffer starts zeroed)
+	local at = sealChunk(out, 8, "IHDR", 13)
+	buffer.copy(out, at + 8, packed, 0, n)
+	at = sealChunk(out, at, "IDAT", n)
+	sealChunk(out, at, "IEND", 0)
+	return out
 end
 
 -- Compatible with the previous API: RGBA8 pixels only.

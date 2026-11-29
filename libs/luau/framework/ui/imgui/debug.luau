@@ -17,6 +17,8 @@
 	             names like align / fit, colour pickers, nested tables for border / effects / shaders ...).
 	  Performance  frame time graph, FPS, Lua memory, native memory held through zune.ffi (modded Zune: ffi.stats) and a button for ffi.collect().
 	  Input      cursor, hovered / pressed / focused widget, a log of the last input events.
+	  Screenshot the whole window (this panel included) at any size, above the monitor's too: a layered .bob (a layer per widget and per overlay) and / or a flat .png,
+	             see ui/screenshot.luau. The files are written after the next frame is drawn.
 	  ImGui      version, library, textures, UI scale and style; Dear ImGui's own metrics and demo windows.
 	While the cursor is over an ImGui window the app's own widgets do not get the mouse (and while a text field of ImGui is active, not the keyboard).
 
@@ -27,6 +29,7 @@
 const imgui = require("../imgui")
 const propedit = require("./propedit")
 const windowtheme = require("../window/theme")
+const screenshot = require("@libs/luau/framework/ui/screenshot")
 
 -- ffi.stats / ffi.collect exist in the modded Zune only (see performancePanel)
 const ffiAny: any = zune.ffi
@@ -52,7 +55,7 @@ type DebugData = {
 	visible: boolean, frameTimes: { number }, events: { string },
 	panels: { { title: string, body: (any) -> (), opts: any } },
 	selected: any, patches: boolean, highlightHover: boolean, nodeBudget: number, uiScale: number, styleIndex: number,
-	disconnect: { () -> () }, removeOverlay: (() -> ())?, lastMessage: string,
+	disconnect: { () -> () }, removeOverlay: (() -> ())?, lastMessage: string, shotStatus: any,
 }
 export type Debug = typeof(setmetatable({} :: DebugData, Debug))
 
@@ -82,6 +85,7 @@ end
 
 const RED = { 1, 0.35, 0.35, 1 }
 const GRAY = { 0.65, 0.65, 0.7, 1 }
+const ORANGE = { 1, 0.7, 0.3, 1 }
 
 const function drawFrame(r: any, x: number, y: number, w: number, h: number, t: number, c: { number })
 	r:quad(x, y, w, t, c[1], c[2], c[3], c[4])
@@ -308,6 +312,66 @@ end
 
 const STYLE_NAMES = { "dark", "light", "classic" }
 
+-- sizes offered by the Screenshot panel (mode 1 = window size * a scale, the last = a box typed in; the others are boxes the window is fitted into)
+const SHOT_MODES = { "Window size x scale", "1920 x 1080", "2560 x 1440", "3840 x 2160 (4K)", "7680 x 4320 (8K)", "Custom box" }
+const SHOT_BOXES: { { number }? } = { nil, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 }, { 7680, 4320 } }
+
+const function screenshotPanel(self: Debug, ui: any)
+	const info = self.renderer:getDebugInfo()
+	const W, H = info.width, info.height
+	ui:textWrapped("Draws the next frame again at the size you pick and saves it: a flat PNG and / or a BOB file with one layer per widget (the debug panel is a layer too).")
+	const mode = ui:combo("Size", "shotMode", SHOT_MODES, 1)
+	local box: { number }? = nil
+	local s = 1.0
+	if mode == 1 then
+		s = ui:slider("Scale", "shotScale", 0.25, 8, 2)
+	elseif mode <= 5 then
+		box = SHOT_BOXES[mode]
+	else
+		box = { ui:sliderInt("Width", "shotW", 64, 16384, 3840), ui:sliderInt("Height", "shotH", 64, 16384, 2160) }
+	end
+	if box ~= nil then
+		s = math.min(box[1] / math.max(W, 1), box[2] / math.max(H, 1))
+	end
+	const cw, ch = math.max(1, math.floor(W * s + 0.5)), math.max(1, math.floor(H * s + 0.5))
+	ui:text(`-> {cw} x {ch} ({string.format("%.1f", cw * ch / 1e6)} megapixels), window {W} x {H}`, GRAY)
+	if cw * ch > 40e6 then
+		ui:text("a big one: reading it back and saving it takes a while", ORANGE)
+	end
+	if s > 1 then
+		ui:text("above the window's size: rectangles and 3D models stay sharp, text, images and effect layers are enlarged", GRAY)
+	end
+	const wantBob = ui:checkbox("Layered file (.bob)", "shotBob", true)
+	const wantPng = ui:checkbox("Flat picture (.png)", "shotPng", true)
+	const skip = ui:checkbox("Leave out the debug panel", "shotSkip", false)
+	const small = ui:checkbox("Smallest .bob (much slower)", "shotMax", false)
+	const folder = ui:inputText("Folder", "shotFolder", "screenshots", 200)
+	if ui:button("Take screenshot") then
+		if not wantBob and not wantPng then
+			self.shotStatus = { ok = false, error = "pick .bob and / or .png" }
+		else
+			self.shotStatus = { pending = true }
+			const path = `{if folder == "" then "." else folder}/vkui-{os.date("%Y%m%d-%H%M%S")}`
+			screenshot.take(self.renderer, {
+				scale = if box == nil then s else nil, size = box, bob = wantBob, png = wantPng, skipOverlays = skip,
+				effort = if small then "max" else "fast", path = path,
+			}, function(result: any)
+				self.shotStatus = result
+			end)
+		end
+	end
+	const status: any = self.shotStatus
+	if status ~= nil then
+		if status.pending then
+			ui:text("waiting for the next frame ...", GRAY)
+		elseif status.ok then
+			ui:textWrapped(`saved {table.concat(status.files, ", ")}  ({status.width} x {status.height}, {status.layers} layers, {string.format("%.1f", status.seconds)} s)`)
+		else
+			ui:text(tostring(status.error), RED)
+		end
+	end
+end
+
 const function imguiPanel(self: Debug, ui: any)
 	const stats = ui:stats()
 	ui:text(`Dear ImGui {ui.version} ({fmt(ui.versionNum)})`)
@@ -343,9 +407,10 @@ const PANELS = {
 	{ key = "performance", title = "vkui: Performance", open = false, x = 20, y = 50, w = 360, h = 260 },
 	{ key = "input", title = "vkui: Input", open = false, x = 880, y = 50, w = 380, h = 320 },
 	{ key = "imgui", title = "vkui: ImGui", open = false, x = 880, y = 400, w = 300, h = 160 },
+	{ key = "screenshot", title = "vkui: Screenshot", open = false, x = 460, y = 120, w = 420, h = 420 },
 }
 const BODIES: { [string]: (Debug, any) -> () } = {
-	renderer = rendererPanel, widgets = widgetsPanel, performance = performancePanel, input = inputPanel, imgui = imguiPanel,
+	renderer = rendererPanel, widgets = widgetsPanel, performance = performancePanel, input = inputPanel, imgui = imguiPanel, screenshot = screenshotPanel,
 }
 
 function Debug.toggle(self: Debug)
@@ -386,7 +451,7 @@ function debugOverlay.attach(gui: any, window: any, renderer: any, options: Opti
 	const ctx = imgui.new(renderer, window, { library = o.library, fontPath = o.fontPath, fontSize = o.fontSize, iniFile = o.iniFile, scale = o.scale })
 	const self = (setmetatable({
 		gui = gui, window = window, renderer = renderer, ctx = ctx, visible = o.visible == true, frameTimes = {}, events = {}, panels = {},
-		patches = false, highlightHover = true, nodeBudget = 300, disconnect = {}, lastMessage = "", selected = nil, uiScale = o.scale or 1, styleIndex = 1,
+		patches = false, highlightHover = true, nodeBudget = 300, disconnect = {}, lastMessage = "", shotStatus = nil, selected = nil, uiScale = o.scale or 1, styleIndex = 1,
 	} :: any, Debug) :: any) :: Debug
 
 	ctx:connectInput(function()
@@ -473,7 +538,7 @@ function debugOverlay.attach(gui: any, window: any, renderer: any, options: Opti
 			ui:metricsWindow("metrics")
 			ui:demoWindow("demo")
 		end)
-	end)
+	end, "Debug panel")
 	return self
 end
 

@@ -12,7 +12,8 @@
 	ModelView.highlight), normalMap, roughnessMap, metalnessMap, ambientOcclusionMap, roughness, metalness, ambientOcclusionStrength,
 	normalMapFormat, shaders (effect shaders on this model only), visible (default true), centered (move the model's centre to the origin), name,
 	static (default false: the model never moves, so its shadow can be baked by world:bake(renderer); see shadows.luau), castShadow (default true),
-	receiveShadow (default true).
+	receiveShadow (default true), pose (a Pose of the renderer model, model:newPose(): moves the bones of a skinned model, see renderer/skeleton.luau),
+	lod (a number: always draw that level of detail, 0 = the best; nil = chosen by the camera distance, see environment.lodDistance).
 	Model.from(table) builds a Model from a plain table with the same field names (what the scene renderer does for plain scenes).
 ]]
 
@@ -53,6 +54,8 @@ export type ModelData = {
 	static: boolean,
 	castShadow: boolean,
 	receiveShadow: boolean,
+	pose: any?,
+	lod: number?,
 	world: Owner?,
 }
 
@@ -81,6 +84,8 @@ export type ModelOptions = {
 	static: boolean?,
 	castShadow: boolean?,
 	receiveShadow: boolean?,
+	pose: any?,
+	lod: number?,
 }
 
 const DEFAULT_COLOR = { 0.8, 0.8, 0.88, 1 }
@@ -126,6 +131,8 @@ function ModelClass.new(model: any, size: (vector | number)?, cframe: CFrame.CFr
 		static = o.static == true,
 		castShadow = o.castShadow ~= false,
 		receiveShadow = o.receiveShadow ~= false,
+		pose = o.pose,
+		lod = o.lod,
 		world = nil,
 	}
 	return setmetatable(data, ModelClass)
@@ -168,6 +175,8 @@ function ModelClass.from(value: any): Model
 		static = t.static == true,
 		castShadow = t.castShadow ~= false,
 		receiveShadow = t.receiveShadow ~= false,
+		pose = t.pose,
+		lod = t.lod,
 	})
 	return self
 end

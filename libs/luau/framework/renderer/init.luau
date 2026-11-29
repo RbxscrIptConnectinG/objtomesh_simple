@@ -27,7 +27,9 @@
 --   resources.luau  textures and models
 --   drawing.luau    frame loop and the drawing API
 --   shadows.luau    shadow maps / contexts for the sun of a scene (ui/scene), the depth pass
+--   skin.luau       bone palettes of skinned models, the LOD / pose detail of a model draw (skeleton.luau holds the bones and the Pose)
 --   layers.luau     effect layers, command replay, endFrame
+--   capture.luau    screenshots: the frame's commands replayed at any size, one image per owner (widget) + the flattened picture
 const core = require("@self/core")
 const create = require("@self/create")
 const vkutil = require("@self/vkutil")
@@ -37,6 +39,8 @@ const resources = require("@self/resources")
 const drawing = require("@self/drawing")
 const layers = require("@self/layers")
 const shadows = require("@self/shadows")
+const skin = require("@self/skin")
+const capture = require("@self/capture")
 
 export type Options = core.Options
 
@@ -52,7 +56,9 @@ for _, part in {
 	{ "resources", resources },
 	{ "drawing", drawing },
 	{ "shadows", shadows },
+	{ "skin", skin },
 	{ "layers", layers },
+	{ "capture", capture },
 } do
 	for name, method in part[2].methods do
 		if Renderer[name] ~= nil then

@@ -57,6 +57,7 @@ function methods:beginFrame(): boolean
 
 	self.imageIndex = self.idxOut:readu32(0)
 	self.shadowCount = 0 -- uniform entries of the sun / shadow data used so far this frame
+	self.skinCount = 0 -- the same for bone palettes (skin.luau)
 	self.shadowFrame += 1
 	self.vcount, self.cur = 0, nil
 	self.dither = false
@@ -66,6 +67,10 @@ function methods:beginFrame(): boolean
 	table.clear(self.clipStack)
 	self.clip = { 0, 0, self.width, self.height }
 	self.frameActive = true
+	-- a screenshot was asked for (requestCapture): this frame is the one captured, its commands are labelled by owner (markOwner)
+	self.capturing = self.captureReq ~= nil
+	self.captureSkipOverlays = self.capturing and self.captureReq.skipOverlays == true
+	self.captureMarks = {}
 	return true
 end
 
@@ -186,8 +191,11 @@ end
 	        16-number matrices object space -> clip space of the dynamic / baked shadow map (nil = does not receive from that map). nil = the old lighting.
 	clear: what is reset inside the view rect before the model is drawn: "all" (default: depth + stencil) | "none" (keep the depth of the models drawn before, so several models
 	       in one view occlude each other: ViewportFrame) | "stencil" (keep depth, fresh stencil)
+	detail: nil | { lod = number?, pose = Pose? }: lod = the level of detail to draw (0 = the model's best, the default; a number past the last LOD draws the last one; see
+	        model.lods / model.lodCount), pose = the Pose (model:newPose(), see skeleton.luau) that moves the bones of a skinned model. The same detail is used for the highlight.
 ]]
-function methods:drawModel(model: any, x: number, y: number, w: number, h: number, mvp: { number }, light: { number }, color: { number }, texture: any?, doubleSided: boolean?, interp: number?, method: string?, highlight: any?, clear: string?, material: any?, shadow: any?, pass: string?)
+function methods:drawModel(model: any, x: number, y: number, w: number, h: number, mvp: { number }, light: { number }, color: { number }, texture: any?, doubleSided: boolean?, interp: number?, method: string?, highlight: any?, clear: string?, material: any?, shadow: any?, pass: string?, detail: { lod: number?, pose: any? }?)
+	const first, count, skinOffset = self:_detail(model, if detail ~= nil then detail.lod else nil, if detail ~= nil then detail.pose else nil)
 	const pc = buffer.create(96)
 	for i = 1, 16 do
 		buffer.writef32(pc, (i - 1) * 4, mvp[i])
@@ -195,6 +203,7 @@ function methods:drawModel(model: any, x: number, y: number, w: number, h: numbe
 	for i = 1, 3 do
 		buffer.writef32(pc, 64 + (i - 1) * 4, light[i])
 	end
+	buffer.writef32(pc, 76, if skinOffset ~= nil then 1 else 0) -- skinned (shaders/skin.glsl)
 	for i = 1, 4 do
 		buffer.writef32(pc, 80 + (i - 1) * 4, color[i])
 	end
@@ -206,10 +215,10 @@ function methods:drawModel(model: any, x: number, y: number, w: number, h: numbe
 			shadowSet = shadow.ctx.set
 		end
 	end
-	table.insert(self.cmds, { kind = "model", model = model, rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = texture or self.white, cull = (doubleSided == false), interp = interp or 0, dither = (method == "dither"), clear = clear, material = material, shadowSet = shadowSet, shadowOffset = shadowOffset, occlusion = if shadowOffset ~= nil then shadow.occlusion else nil, pass = pass })
+	table.insert(self.cmds, { kind = "model", model = model, rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = texture or self.white, cull = (doubleSided == false), interp = interp or 0, dither = (method == "dither"), clear = clear, material = material, shadowSet = shadowSet, shadowOffset = shadowOffset, occlusion = if shadowOffset ~= nil then shadow.occlusion else nil, pass = pass, drawFirst = first, drawCount = count, skinOffset = skinOffset })
 	self.cur = nil
 	if highlight ~= nil and pass == nil then
-		self:drawHighlight(model, x, y, w, h, mvp, highlight, doubleSided, nil, model)
+		self:drawHighlight(model, x, y, w, h, mvp, highlight, doubleSided, nil, model, detail)
 	end
 end
 
@@ -218,6 +227,19 @@ const MAX_HIGHLIGHT_THICKNESS = 32
 
 -- outline style names (any case) -> the style number of the highlight shaders
 const HIGHLIGHT_STYLES: { [string]: number } = { round = 0, rounded = 0, miter = 1, bevel = 2 }
+
+const function parseHighlightEdge(edge: any): number
+	if edge == nil then
+		return 0
+	end
+	const name = if type(edge) == "string" then string.lower(edge) else nil
+	if name == "smooth" then
+		return 0
+	elseif name == "sharp" then
+		return 1
+	end
+	error(`highlight.edge must be "Smooth" or "Sharp" (got "{tostring(edge)}")`, 0)
+end
 
 const function parseHighlightStyle(style: any): number
 	if style == nil then
@@ -231,13 +253,15 @@ const function parseHighlightStyle(style: any): number
 end
 
 -- One model into the highlight mask (see shaders/highlight.frag): flag 1 = the highlighted model, 0 = a model that can hide it.
-function methods:_maskModel(model: any, x: number, y: number, w: number, h: number, mvp: { number }, doubleSided: boolean?, flag: number, clear: string)
+function methods:_maskModel(model: any, x: number, y: number, w: number, h: number, mvp: { number }, doubleSided: boolean?, flag: number, clear: string, detail: { lod: number?, pose: any? }?)
+	const first, count, skinOffset = self:_detail(model, if detail ~= nil then detail.lod else nil, if detail ~= nil then detail.pose else nil)
 	const pc = buffer.create(96)
 	for i = 1, 16 do
 		buffer.writef32(pc, (i - 1) * 4, mvp[i])
 	end
+	buffer.writef32(pc, 76, if skinOffset ~= nil then 1 else 0)
 	buffer.writef32(pc, 80, flag) -- the colour's red channel
-	table.insert(self.cmds, { kind = "model", model = model, rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = self.white, cull = (doubleSided == false), interp = 0, dither = false, clear = clear, pass = "mask" })
+	table.insert(self.cmds, { kind = "model", model = model, rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = self.white, cull = (doubleSided == false), interp = 0, dither = false, clear = clear, pass = "mask", drawFirst = first, drawCount = count, skinOffset = skinOffset })
 	self.cur = nil
 end
 
@@ -249,12 +273,14 @@ end
 	(normal-oriented hemisphere samples, see the header there) and two passes of effects/ssao_blur.glsl turn it into an image of the occlusion that the model shaders
 	read at their own pixel (set 6). Everything runs inside the rect only.
 	x, y, w, h: the view's pixel rect, as for drawModel
-	models: list of { model, mvp, doubleSided } - the models that are seen by the pass (mvp as for drawModel); an empty list returns nil
+	models: list of { model, mvp, doubleSided, lod = number?, pose = Pose? } - the models that are seen by the pass (mvp, lod and pose as for drawModel); an empty list returns nil
 	o: {
 	  tanHalfY: tan(vertical fov / 2) of the projection the mvps were made with (the horizontal one follows from w / h)
 	  far: the far plane of that projection (the range of the 24 bit depth)
 	  radius: world units (default 0.5)   intensity (default 1)   power (default 1.5)   bias: world units (default 0.03)
 	  samples: 1..32 (default 12)   blur: 0..4 pixels (default 3)
+	  resolution: nil | number | { w, h } | false (see fx.luau; a cap): the size the depth image and the occlusion are made at. 0.5 costs about a quarter and looks softer,
+	              dark edges can show a little halo where the occlusion is stretched over a model's edge. blur is counted in pixels of that size.
 	}
 ]]
 function methods:drawOcclusion(x: number, y: number, w: number, h: number, models: { any }, o: any): any
@@ -267,8 +293,11 @@ function methods:drawOcclusion(x: number, y: number, w: number, h: number, model
 	const function add(file: string, values: { [string]: any })
 		table.insert(effects, self:effectsFor({ [file] = values })[1])
 	end
+	-- the passes work in the pixels of the layer, which may be smaller than the window's: the view and the sampling limit are converted
+	const layerW: number, layerH: number = self:workSize(o.resolution)
+	const kx, ky = layerW / math.max(self.width, 1), layerH / math.max(self.height, 1)
 	add("ssao.glsl", {
-		view = { x, y, w, h }, tanHalf = { tanY * w / math.max(h, 1), tanY }, zRange = far,
+		view = { x * kx, y * ky, w * kx, h * ky }, tanHalf = { tanY * w / math.max(h, 1), tanY }, zRange = far, maxPixels = 96 * kx,
 		radius = o.radius or 0.5, bias = o.bias or 0.03, intensity = o.intensity or 1, power = o.power or 1.5,
 		count = math.clamp(math.floor(o.samples or 12), 1, 32),
 	})
@@ -277,16 +306,18 @@ function methods:drawOcclusion(x: number, y: number, w: number, h: number, model
 		add("ssao_blur.glsl", { dir = 0, taps = blur, zRange = far })
 		add("ssao_blur.glsl", { dir = 1, taps = blur, zRange = far })
 	end
-	const node = self:beginLayer({ x, y, w, h }, effects, {})
+	const node = self:beginLayer({ x, y, w, h }, effects, {}, o.resolution)
 	node.hidden = true -- an image for the model shaders, not drawn into the picture
 	local first = true
 	for _, m in models do
+		const dFirst, dCount, skinOffset = self:_detail(m.model, m.lod, m.pose)
 		const pc = buffer.create(96)
 		for i = 1, 16 do
 			buffer.writef32(pc, (i - 1) * 4, m.mvp[i])
 		end
+		buffer.writef32(pc, 76, if skinOffset ~= nil then 1 else 0)
 		buffer.writef32(pc, 80, far) -- the colour's red channel: the range of the depth encoding (ao_depth.frag)
-		table.insert(self.cmds, { kind = "model", model = m.model, rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = self.white, cull = (m.doubleSided == false), interp = 0, dither = false, clear = if first then "all" else "none", pass = "viewz" })
+		table.insert(self.cmds, { kind = "model", model = m.model, rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = self.white, cull = (m.doubleSided == false), interp = 0, dither = false, clear = if first then "all" else "none", pass = "viewz", drawFirst = dFirst, drawCount = dCount, skinOffset = skinOffset })
 		first = false
 	end
 	self:endLayer()
@@ -297,7 +328,7 @@ end
 -- (no bounds, or a corner is behind the camera: then the whole view has to be used).
 const function projectedBounds(model: any, mvp: { number }, x: number, y: number, w: number, h: number): (number?, number?, number?, number?)
 	const c, r = model.center, model.radius
-	if c == nil or r == nil then
+	if c == nil or r == nil or model.skeleton ~= nil then -- (a posed model can reach out of the bounds of its bind pose)
 		return nil, nil, nil, nil
 	end
 	local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
@@ -324,11 +355,17 @@ end
 	that give every pixel the position of its nearest seed) and effects/highlight.glsl (fill, outline faded by the exact distance, occlusion). All of it runs only inside
 	the model's projected bounds plus the thickness, not over the whole view.
 	Draw it after the model (and after the models that may hide it: the layer is pasted over the picture).
-	mvp: the model's, as for drawModel   highlight: { fill = {r,g,b,a}, outline = {r,g,b,a}, thickness = px, style = "Round" | "Miter" | "Bevel" (any case, "Rounded" too), onTop = boolean }
-	occluders: nil | list of { model, mvp, doubleSided }: the other models of the view; where one is in front, the model, its fill and its outline are hidden
-	           (ignored with onTop = true: then the highlight is over everything). key: any table that identifies the element.
+	mvp: the model's, as for drawModel   highlight: { fill = {r,g,b,a}, outline = {r,g,b,a}, thickness = px, style = "Round" | "Miter" | "Bevel" (any case, "Rounded" too), onTop = boolean,
+	  resolution = nil | number | { w, h } | false, edge = "Smooth" (default) | "Sharp" }
+	edge (only matters with a lower `resolution`): "Smooth" blends the outline's distance between neighbouring small pixels, so the stairs of the small grid are not visible; "Sharp" keeps the
+	  small pixels as hard pixels (fill, outline and occlusion are all decided per small pixel).
+	resolution (see fx.luau; a cap, never above the window's size): the size the mask, the seeds and the jump flood work at, to save GPU time (a { 720, 720 } highlight on a 4K window
+	  runs those passes at 720 x 405). The last pass (fill, outline) always runs at the window's size, reading the small images with the exact position, so the outline stays
+	  smooth; the mask's silhouette (the fill's edge, the edge between the outline and a model in front) is as sharp as the small image is. thickness is always in window pixels.
+	occluders: nil | list of { model, mvp, doubleSided, lod = number?, pose = Pose? }: the other models of the view; where one is in front, the model, its fill and its outline are hidden
+	           (ignored with onTop = true: then the highlight is over everything). key: any table that identifies the element. detail: { lod, pose } of the highlighted model, as for drawModel.
 ]]
-function methods:drawHighlight(model: any, x: number, y: number, w: number, h: number, mvp: { number }, highlight: any, doubleSided: boolean?, occluders: { any }?, key: any?)
+function methods:drawHighlight(model: any, x: number, y: number, w: number, h: number, mvp: { number }, highlight: any, doubleSided: boolean?, occluders: { any }?, key: any?, detail: { lod: number?, pose: any? }?)
 	const style = parseHighlightStyle(highlight.style)
 	const thickness = math.min(math.max(highlight.thickness or 0, 0), MAX_HIGHLIGHT_THICKNESS)
 	const fill, outline = highlight.fill, highlight.outline
@@ -350,13 +387,16 @@ function methods:drawHighlight(model: any, x: number, y: number, w: number, h: n
 		rx, ry, rw, rh = x0, y0, x1 - x0, y1 - y0
 	end
 
-	-- the chain: seeds, jump flood (steps 2^k ... 2, 1 reach 2^(k + 1) - 1 pixels, then 1 once more against flood errors), the final pass
+	-- the chain: seeds, jump flood (steps 2^k ... 2, 1 reach 2^(k + 1) - 1 pixels, then 1 once more against flood errors), the final pass.
+	-- The flood works in the pixels of the layer, which may be smaller than the window's: the thickness is converted.
+	const layerW: number = self:workSize(highlight.resolution)
+	const scale = layerW / math.max(self.width, 1)
 	const effects: { any } = {}
 	const function add(file: string, values: { [string]: any })
 		table.insert(effects, self:effectsFor({ [file] = values })[1])
 	end
 	if hasOutline then
-		const reach = thickness + 1
+		const reach = thickness * scale + 1
 		local top = 1
 		while top * 2 - 1 < reach do
 			top *= 2
@@ -369,17 +409,17 @@ function methods:drawHighlight(model: any, x: number, y: number, w: number, h: n
 		end
 		add("highlight_jump.glsl", { jump = 1, style = style })
 	end
-	add("highlight.glsl", { fillColor = fill, outlineColor = outline, thickness = thickness, occluded = if highlight.onTop then 0 else 1, style = style })
+	add("highlight.glsl", { fillColor = fill, outlineColor = outline, thickness = thickness, occluded = if highlight.onTop then 0 else 1, style = style, sharp = parseHighlightEdge(highlight.edge), resolution = false })
 
-	self:beginLayer({ rx, ry, rw, rh }, effects, key or model)
+	self:beginLayer({ rx, ry, rw, rh }, effects, key or model, highlight.resolution)
 	local first = true
 	if not highlight.onTop and occluders ~= nil then
 		for _, o in occluders do
-			self:_maskModel(o.model, x, y, w, h, o.mvp, o.doubleSided, 0, if first then "all" else "none")
+			self:_maskModel(o.model, x, y, w, h, o.mvp, o.doubleSided, 0, if first then "all" else "none", o)
 			first = false
 		end
 	end
-	self:_maskModel(model, x, y, w, h, mvp, doubleSided, 1, if first then "all" else "none")
+	self:_maskModel(model, x, y, w, h, mvp, doubleSided, 1, if first then "all" else "none", detail)
 	self:endLayer()
 end
 

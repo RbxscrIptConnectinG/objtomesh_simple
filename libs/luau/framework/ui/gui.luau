@@ -644,8 +644,14 @@ function GUI:draw()
 	if not drawW then
 		return
 	end
+	const capturing = r.capturing == true -- a screenshot is being taken: label what each widget draws (Renderer:markOwner), so it can become a layer of its own
 	for i = 1, #drawW do
 		const w = drawW[i]
+		if capturing then
+			const name = tostring(w.Name or w.name or "")
+			const label = if name ~= "" then `{w.kind} "{name}"` else tostring(w.kind)
+			r:markOwner(if drawP[i] == 1 then label else label .. " (overlay)")
+		end
 		r:setClipRect(w._clip)
 		r:setQuadMethod(methodName(w.transparencyMethod, "transparencyMethod"))
 		if drawP[i] == 1 then
@@ -670,22 +676,32 @@ function GUI:draw()
 		r:setClipRect({ 0, 0, r.width, r.height })
 		r:setQuadMethod("blend")
 		for i = 1, #overlays do
-			overlays[i](r, dt)
+			if not (capturing and r.captureSkipOverlays) then -- (a screenshot can leave them out)
+				if capturing then
+					r:markOwner(self._overlayNames[overlays[i]] or "Overlay")
+				end
+				overlays[i](r, dt)
+			end
 		end
 	end
 end
 
 -- Adds a function drawn on top of everything, after the widgets, every frame: fn(renderer, dt). Returns a function that removes it.
--- (The debug overlay in ui/imgui/ is one.)
-function GUI:addOverlay(fn: (any, number) -> ()): () -> ()
+-- (The debug overlay in ui/imgui/ is one.) name: the layer name of the overlay in a screenshot (default "Overlay").
+function GUI:addOverlay(fn: (any, number) -> (), name: string?): () -> ()
 	const list: { any } = self._overlays or {}
 	self._overlays = list
+	self._overlayNames = self._overlayNames or {}
+	if name ~= nil then
+		self._overlayNames[fn] = name
+	end
 	table.insert(list, fn)
 	return function()
 		const i = table.find(list, fn)
 		if i then
 			table.remove(list, i)
 		end
+		self._overlayNames[fn] = nil
 	end
 end
 

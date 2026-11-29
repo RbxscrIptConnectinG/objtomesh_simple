@@ -38,9 +38,12 @@ const function scrollbarGeometry(w: any): (number?, number?, number?, number?)
 end
 
 -- highlight = { fillColor = {r,g,b}, fillTransparency = 0..1, outlineColor = {r,g,b}, outlineTransparency = 0..1, outlineThickness = px,
---               outlineStyle = "Round" | "Miter" | "Bevel", depthMode = "Occluded" | "AlwaysOnTop" }
+--               outlineStyle = "Round" | "Miter" | "Bevel", depthMode = "Occluded" | "AlwaysOnTop", resolution = number | { w, h } | false, lowResEdge = "Smooth" | "Sharp" }
 -- (all optional; defaults: red fill at 0.5, white outline at 0, 2 px, "Round", "Occluded"). outlineStyle is the shape of the outline: round (circle), miter (sharp square
 -- corners) or bevel (cut corners); "Rounded" is accepted for "Round". A transparency that is set overrides the colour's own alpha. false / nil = no highlight.
+-- resolution (optional) lowers the size the highlight's mask and outline search work at, to save GPU time: a cap (never above the window's size), either a scale factor (0.5) or a box
+-- in pixels ({ 720, 720 }: a bigger window is scaled down to fit it, keeping its aspect ratio). The outline thickness stays in window pixels.
+-- lowResEdge (default "Smooth", only matters with a lower resolution): "Smooth" hides the small pixels of the low-resolution mask, "Sharp" shows them as hard pixels (a pixelated look).
 const HIGHLIGHT_STYLE_NAMES: { [string]: string } = { round = "Round", rounded = "Round", miter = "Miter", bevel = "Bevel" }
 
 const function normalizeHighlight(h: any): any
@@ -64,12 +67,18 @@ const function normalizeHighlight(h: any): any
 	-- a transparency that is set overrides the colour's alpha; otherwise the colour's alpha is used (fill default: half transparent)
 	const fa = if h.fillTransparency ~= nil then 1 - math.clamp(h.fillTransparency, 0, 1) elseif fc[4] ~= nil then fc[4] else 0.5
 	const oa = if h.outlineTransparency ~= nil then 1 - math.clamp(h.outlineTransparency, 0, 1) else (oc[4] or 1)
+	const edge = normalizeName(h.lowResEdge or "Smooth")
+	if edge ~= "smooth" and edge ~= "sharp" then
+		error(`ui: unknown highlight lowResEdge "{tostring(h.lowResEdge)}" (use "Smooth" or "Sharp")`, 0)
+	end
 	return {
+		edge = if edge == "sharp" then "Sharp" else "Smooth",
 		fill = { fc[1], fc[2], fc[3], fa },
 		outline = { oc[1], oc[2], oc[3], oa },
 		thickness = math.max(h.outlineThickness or 2, 0),
 		style = style,
 		onTop = onTop,
+		resolution = h.resolution,
 	}
 end
 

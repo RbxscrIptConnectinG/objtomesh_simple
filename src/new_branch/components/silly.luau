@@ -186,6 +186,7 @@ return function(props: props, state: state)
 				},]]
 			})
 		)
+		const sun = scene:setSun({ yaw = math.rad(35), pitch = math.rad(40) })
 		return scene
 	end, { renderer })
 	if selected < 3 then

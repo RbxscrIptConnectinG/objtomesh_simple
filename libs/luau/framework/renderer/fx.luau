@@ -13,14 +13,26 @@
 		source(uv)    the element drawn so far (or the previous effect's output). PREMULTIPLIED alpha. Return premultiplied rgba too.
 		previous(uv)  this effect's own output of the previous frame (premultiplied; transparent at first). Only costs memory if you use it.
 		original(uv)  the element as it was drawn, before the first effect (the same image for every effect of the chain), for effects that run in several passes.
-		resolution    vec2, window size in pixels      time  float, seconds (sum of the dt given to gui:update)   dt  float
-		mouse         vec2, mouse position in pixels   frame int, frame counter                                  pixelSize vec2 = 1 / resolution
+		sourceSize()  vec2, size in pixels of the image source() reads    originalSize()  the same for original() (they differ from `resolution` when passes run at different `resolution`s)
+		resolution    vec2, size in pixels of the image this pass draws (the window's, unless the `resolution` key below lowers it)
+		time          float, seconds (sum of the dt given to gui:update)   dt  float
+		mouse         vec2, mouse position in pixels of that image (scaled with it)   frame int, frame counter   pixelSize vec2 = 1 / resolution
 		<settings>    every `#pragma setting` is a variable of that name
 
 	Setting types: float, int, bool, vec2, vec3, vec4, color (= vec4). Defaults follow the name (vecN: N numbers; bool: 0/1/true/false).
 	An effect file can also come from memory: the key of `shaders` may be a buffer holding the file's text (cached by buffer, so keep one buffer).
 	Values from Lua: number | boolean | { x, y, z, w } (arrays), e.g. shaders = { ["datamosh.glsl"] = { blockSize = 24 } }.
-	Reserved keys in the settings table: enabled (false = skip), order (number, default 0; effects run by order, then by file name).
+	Reserved keys in the settings table: enabled (false = skip), order (number, default 0; effects run by order, then by file name),
+	resolution (see below).
+
+	resolution: the size this effect works at, to save GPU time on weak machines. It is a CAP, never a target: the effect is never run above the window's size.
+	  resolution = 0.5            a scale factor: half the window's width and height
+	  resolution = { 1280, 720 }  a box: the window is scaled down (keeping its aspect ratio) until it fits inside it, so a 3840x2160 window is worked at 1280x720
+	                              and a 1280x720 or smaller window at its own size. { 720, 720 } on a 16:9 window gives 720 x 405.
+	  resolution = false | 1      the window's size (the default). The effect reads source() / original() with the normal texture filter and its result is
+	                              stretched back over the window when it is drawn, so lowering it makes soft (and, for effects that need sharp pixels, blurry) output.
+	An effect without a `resolution` works at the size of the layer it belongs to (the window's, unless that layer has a resolution of its own, as the highlight and
+	the ambient occlusion layers can). Time-dependent shaders (previous()) keep one history image of the size they run at.
 	All settings together must fit 96 bytes (std430 layout; vec3 takes 16).
 ]]
 
@@ -54,10 +66,10 @@ const TYPES: { [string]: { n: number, size: number, align: number, glsl: string 
 	color = { n = 4, size = 16, align = 16, glsl = "vec4" },
 }
 
-const RESERVED = { enabled = true, order = true }
+const RESERVED = { enabled = true, order = true, resolution = true }
 const TAKEN = {
 	resolution = true, time = true, dt = true, mouse = true, frame = true, pixelSize = true,
-	source = true, previous = true, original = true, effect = true, main = true, fx = true,
+	source = true, previous = true, original = true, effect = true, main = true, fx = true, sourceSize = true, originalSize = true,
 }
 
 M.PUSH_SIZE = 128
@@ -153,11 +165,50 @@ const function prologue(settings: { any }): string
 		"vec4 source(vec2 uv) { return texture(u_source, uv); }",
 		"vec4 previous(vec2 uv) { return texture(u_previous, uv); }",
 		"vec4 original(vec2 uv) { return texture(u_original, uv); }",
+		"vec2 sourceSize() { return vec2(textureSize(u_source, 0)); }",
+		"vec2 originalSize() { return vec2(textureSize(u_original, 0)); }",
 		"vec4 effect(vec2 uv);",
 		"void main() { outColor = effect(vUV); }",
 		"#line 1",
 		"",
 	}, "\n")
+end
+
+-- Checks a `resolution` value (nil | false | number | { width, height }); errors with a message that names where it was found.
+function M.checkResolution(v: any, where: string)
+	if v == nil or v == false then
+		return
+	end
+	if type(v) == "number" then
+		if not (v > 0) then
+			error(where .. ": resolution = " .. tostring(v) .. " must be above 0 (a scale factor, e.g. 0.5), or a box { width, height }", 0)
+		end
+		return
+	end
+	if type(v) == "table" and type(v[1]) == "number" and type(v[2]) == "number" and v[1] > 0 and v[2] > 0 then
+		return
+	end
+	error(where .. ": resolution must be a number above 0 (scale factor), { width, height } (a box in pixels) or false", 0)
+end
+
+--[[
+	The size (in pixels) a pass works at for a `resolution` value and the window size W x H: never above the window's. A number is a scale factor; a box { bw, bh } is
+	the biggest scale (same on both axes, so the aspect ratio is kept) that fits inside it. nil / false = the window's size.
+]]
+function M.workSize(spec: any, W: number, H: number): (number, number)
+	if spec == nil or spec == false then
+		return W, H
+	end
+	local s = 1.0
+	if type(spec) == "number" then
+		s = spec
+	elseif type(spec) == "table" then
+		s = math.min(spec[1] / math.max(W, 1), spec[2] / math.max(H, 1))
+	end
+	if s >= 1 then
+		return W, H
+	end
+	return math.max(1, math.floor(W * s + 0.5)), math.max(1, math.floor(H * s + 0.5))
 end
 
 -- Finds, compiles and caches an effect file. Search: the path as given, then each folder in renderer.fxDirs.
@@ -171,6 +222,14 @@ function M.load(renderer: any, path: string | buffer): any
 	const candidates: { string } = {}
 	if type(path) == "buffer" then
 		text = buffer.tostring(path) -- the bytes of an effect file
+	elseif renderer.embedFiles ~= nil then
+		-- embedMode: no folders, the file is one of the embedded buffers (found by its file name)
+		const name = string.match(path, "([^/\\]+)$") or path
+		const data = renderer.embedFiles[name]
+		if data == nil then
+			error(`vkui shaders: effect shader "{path}" is not embedded (embedMode: add "{name}" to shadersBuffers)`, 0)
+		end
+		text, found = if type(data) == "buffer" then buffer.tostring(data) else data, name
 	else
 		table.insert(candidates, path)
 		for _, dir in renderer.fxDirs do
@@ -205,7 +264,7 @@ function M.load(renderer: any, path: string | buffer): any
 	return entry
 end
 
--- shaders: { [file] = { setting = value, enabled = bool?, order = number? } } -> ordered list { { fx = entry, values = table } }
+-- shaders: { [file] = { setting = value, enabled = bool?, order = number?, resolution = number | { w, h } | false | nil } } -> ordered list { { fx = entry, values = table } }
 function M.build(renderer: any, shaders: any): { any }
 	const list: { any } = {}
 	if type(shaders) ~= "table" then
@@ -217,7 +276,8 @@ function M.build(renderer: any, shaders: any): { any }
 		end
 		const settings = if type(values) == "table" then values else {}
 		if values ~= false and settings.enabled ~= false then
-			table.insert(list, { path = labelOf(path), order = settings.order or 0, values = settings, fx = M.load(renderer, path) })
+			M.checkResolution(settings.resolution, `vkui shaders: "{labelOf(path)}"`)
+			table.insert(list, { path = labelOf(path), order = settings.order or 0, values = settings, fx = M.load(renderer, path), resolution = settings.resolution })
 		end
 	end
 	table.sort(list, function(a, b)

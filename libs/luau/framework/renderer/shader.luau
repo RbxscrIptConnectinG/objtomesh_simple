@@ -10,6 +10,9 @@
 
 	`#include "other.glsl"` lines are expanded by this module (relative to the including file); error line numbers refer to the expanded text.
 
+	Embedded shaders (no files at all): shader.load(buffer, { stage = "frag", includes = { ["material.glsl"] = buffer }, name = "model.frag" }) - `#include "x/material.glsl"` lines are
+	then taken from `includes` by file name (the folders of the include are ignored), and nothing is read from or written to disk. See `embedMode` of ui.createApp.
+
 	Extensions: .vert / .frag (also .vs / .fs, .glsl needs `stage = "vert" | "frag"` in the options) are compiled; .spv is read as is.
 
 	How it works: GLSL -> SPIR-V needs a compiler, and Vulkan itself only accepts SPIR-V. This module loads Google's shaderc
@@ -186,19 +189,44 @@ const function expand(path: string, deps: { string }, depth: number): string
 	return table.concat(out, "\n")
 end
 
+-- Same as expand, for text that is in memory: the included files come from `includes` (file name -> buffer | string).
+const function expandMemory(source: string, includes: { [string]: any }, depth: number, label: string): string
+	if depth > 8 then
+		error(`shader: #include nesting too deep at {label}`, 0)
+	end
+	const out: { string } = {}
+	for line in string.gmatch(source .. "\n", "([^\n]*)\n") do
+		const name = string.match(line, '^%s*#include%s+"([^"]+)"%s*$')
+		if name then
+			const key = string.match(name, "([^/\\]+)$") or name
+			const included = includes[key]
+			if included == nil then
+				error(`shader: {label} includes "{name}", which is not among the embedded files (add "{key}" to shadersBuffers)`, 0)
+			end
+			table.insert(out, expandMemory(if type(included) == "buffer" then buffer.tostring(included) else included, includes, depth + 1, key))
+		else
+			table.insert(out, line)
+		end
+	end
+	return table.concat(out, "\n")
+end
+
 -- Reads a shader file and returns SPIR-V as a buffer. Raises an error with the compiler output when it fails.
--- options: stage (for .glsl or unusual extensions), cache (write/use "<path>.spv")
-const function load(path: string | buffer, options: { stage: string?, cache: boolean? }?): buffer
+-- options: stage (for .glsl or unusual extensions), cache (write/use "<path>.spv"),
+--   for a buffer: includes (file name -> buffer | string, makes `#include` lines work) and name (for error messages)
+const function load(path: string | buffer, options: { stage: string?, cache: boolean?, includes: { [string]: any }?, name: string? }?): buffer
 	const o = options or {}
 	if type(path) == "buffer" then
-		-- bytes of a shader file: SPIR-V is returned as is, GLSL text is compiled (options.stage is required; there are no #include lines)
+		-- bytes of a shader file: SPIR-V is returned as is, GLSL text is compiled (options.stage is required; #include lines work only with options.includes)
 		if buffer.len(path) >= 4 and buffer.readu32(path, 0) == 0x07230203 then
 			return path
 		end
 		if not o.stage then
 			error(`shader: a GLSL buffer needs options.stage ("vert" | "frag")`, 2)
 		end
-		const out, err = compile(buffer.tostring(path), o.stage, "<buffer>")
+		const label = o.name or "<buffer>"
+		const text = buffer.tostring(path)
+		const out, err = compile(if o.includes ~= nil then expandMemory(text, o.includes, 0, label) else text, o.stage, label)
 		if not out then
 			error(err or "shader: compilation failed", 2)
 		end

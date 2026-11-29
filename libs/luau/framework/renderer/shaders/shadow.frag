@@ -4,7 +4,7 @@
 // shadow that is lighter in proportion to the transparency, like light shining through. Translucent casters over each other add up like real transmittance:
 // every caster has its own shift of the pattern (a rotation of the thresholds by the golden ratio), so their texels are not the same ones.
 layout(push_constant) uniform PC {
-    layout(offset = 64) vec4 caster;   // x = opacity 0..1, y = number of the caster in the pass
+    layout(offset = 80) vec4 caster;   // x = opacity 0..1, y = number of the caster in the pass
 } pc;
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);

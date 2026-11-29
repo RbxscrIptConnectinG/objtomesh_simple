@@ -1,5 +1,5 @@
 #version 450
-#include "../glsl/filters.glsl"
+#include "glsl/filters.glsl"
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(push_constant) uniform PCF { layout(offset = 8) uint mode; } pcf; // interpolation mode, see filters.glsl
 layout(location = 0) in vec2 vUV;

@@ -19,12 +19,14 @@ const methods: any = {}
 -- Effect layers (shaders / viewShaders)
 --------------------------------------------------------------------------
 
--- Everything drawn between beginLayer and endLayer goes to its own window-sized image (premultiplied alpha), the effect shaders in
+-- Everything drawn between beginLayer and endLayer goes to its own image (premultiplied alpha; the window's size, or smaller with `resolution`), the effect shaders in
 -- `effects` (list from fx.build, in order) are run over it inside `rect`, and the result is drawn into the picture at the same
 -- place in the draw order. key: any table that identifies the element (keeps the previous-frame image of the effects).
+-- resolution: nil | false | number | { w, h } (see fx.luau): the size the layer's content is drawn at, and the default size of its effects (an effect's own `resolution` wins).
 -- Returns the layer's node (drawOcclusion marks one `hidden`: it is only an image the model shaders read, it is not drawn into the picture).
-function methods:beginLayer(rect: { number }, effects: { any }, key: any): any
-	const node = { kind = "layer", rect = rect, effects = effects, key = key, clip = self.clip, children = {}, hidden = false }
+function methods:beginLayer(rect: { number }, effects: { any }, key: any, resolution: any?): any
+	fxLoader.checkResolution(resolution, "renderer: layer")
+	const node = { kind = "layer", rect = rect, effects = effects, key = key, clip = self.clip, children = {}, hidden = false, resolution = resolution }
 	table.insert(self.cmds, node)
 	table.insert(self.layerStack, self.cmds)
 	self.cmds = node.children
@@ -53,14 +55,22 @@ function methods:setEffectInput(dt: number, mouseX: number?, mouseY: number?)
 	self.fxMouse = { mouseX or 0, mouseY or 0 }
 end
 
-function methods:_newTarget(): any
-	const W, H = self.width, self.height
-	const img = self:_makeImage(W, H, self.format, C.IMAGE_COLOR_ATTACHMENT + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
+-- The size a pass of the window's W x H works at for a `resolution` value (see fx.luau).
+function methods:workSize(spec: any): (number, number)
+	return fxLoader.workSize(spec, self.width, self.height)
+end
+
+-- An image + framebuffers of w x h pixels (never above the window's: the layer pass shares the window-sized depth image, which a framebuffer may be smaller than).
+-- opts (screenshots, capture.luau): { transferSrc = true (the image can be copied to a buffer), depthView = a depth image view of at least w x h instead of the swapchain's }
+function methods:_newTarget(w: number, h: number, opts: { transferSrc: boolean?, depthView: any? }?): any
+	const W, H = w, h
+	const depthView = if opts ~= nil and opts.depthView ~= nil then opts.depthView else self.sc.depthView
+	const img = self:_makeImage(W, H, self.format, C.IMAGE_COLOR_ATTACHMENT + C.IMAGE_SAMPLED + (if opts ~= nil and opts.transferSrc == true then C.IMAGE_TRANSFER_SRC else 0), C.MEM_DEVICE_LOCAL)
 	const view = self:_makeView(img.image, self.format, C.ASPECT_COLOR)
 	const fbLayer, fbFx = ffi.scope(function(a)
 		const layer = self:_create("vkCreateFramebuffer", vk.new("VkFramebufferCreateInfo", {
 			sType = C.ST_FRAMEBUFFER_CREATE_INFO, renderPass = self.layerPass, attachmentCount = 2,
-			pAttachments = vk.ptrArray({ view, self.sc.depthView }, a), width = W, height = H, layers = 1,
+			pAttachments = vk.ptrArray({ view, depthView }, a), width = W, height = H, layers = 1,
 		}, a))
 		const fx = self:_create("vkCreateFramebuffer", vk.new("VkFramebufferCreateInfo", {
 			sType = C.ST_FRAMEBUFFER_CREATE_INFO, renderPass = self.fxPass, attachmentCount = 1,
@@ -68,7 +78,7 @@ function methods:_newTarget(): any
 		}, a))
 		return layer, fx
 	end)
-	const t = { image = img, view = view, fbLayer = fbLayer, fbFx = fbFx, set = self:_makeSet(view, self.sampler) }
+	const t = { image = img, view = view, fbLayer = fbLayer, fbFx = fbFx, set = self:_makeSet(view, self.sampler), w = W, h = H, freed = 0 }
 	self.fxAll[t] = true
 	return t
 end
@@ -95,16 +105,25 @@ function methods:_destroyFxTargets()
 	table.clear(self.fxHistory)
 end
 
-function methods:_acquireTarget(): any
-	return table.remove(self.fxFree) or self:_newTarget()
+-- Free targets are kept per size (fxFree["WxH"] = list).
+function methods:_acquireTarget(w: number, h: number): any
+	const list = self.fxFree[`{w}x{h}`]
+	return (if list ~= nil then table.remove(list) else nil) or self:_newTarget(w, h)
 end
 
 function methods:_releaseTarget(t: any)
-	table.insert(self.fxFree, t)
+	const key = `{t.w}x{t.h}`
+	local list = self.fxFree[key]
+	if list == nil then
+		list = {}
+		self.fxFree[key] = list
+	end
+	t.freed = self.fxFrameNo
+	table.insert(list, t)
 end
 
 -- Per element and effect: two images (this frame's output / last frame's output), cleared to transparent when created.
-function methods:_history(key: any, index: number, path: string): any
+function methods:_history(key: any, index: number, path: string, tw: number, th: number): any
 	local h = self.fxHistory[key]
 	if not h then
 		h = { entries = {}, used = 0 }
@@ -113,13 +132,21 @@ function methods:_history(key: any, index: number, path: string): any
 	h.used = self.fxFrameNo
 	const id = `{index}:{path}`
 	local e = h.entries[id]
+	if e ~= nil and (e.t[1].w ~= tw or e.t[1].h ~= th) then -- the effect's resolution changed: start over at the new size
+		self.L.vkDeviceWaitIdle(self.dev)
+		for _, t in e.t do
+			self:_destroyTarget(t)
+		end
+		h.entries[id] = nil
+		e = nil
+	end
 	if not e then
-		e = { t = { self:_newTarget(), self:_newTarget() }, cur = 1 }
+		e = { t = { self:_newTarget(tw, th), self:_newTarget(tw, th) }, cur = 1 }
 		h.entries[id] = e
 		const L = self.L
 		self:_oneTime(function(cb)
 			for _, t in e.t do
-				self:_beginPass(cb, self.fxPass, t.fbFx, 1)
+				self:_beginPass(cb, self.fxPass, t.fbFx, 1, t.w, t.h)
 				L.vkCmdEndRenderPass(cb)
 			end
 		end)
@@ -127,7 +154,8 @@ function methods:_history(key: any, index: number, path: string): any
 	return e
 end
 
--- History of elements that were not drawn for a while is freed (checked every 300 frames).
+-- History of elements that were not drawn for a while is freed (checked every 300 frames), and so are pooled images that nothing has used for 600 frames
+-- (sizes that are no longer asked for, e.g. after a `resolution` changed).
 function methods:_sweepHistory()
 	const stale = {}
 	for key, h in self.fxHistory do
@@ -135,10 +163,24 @@ function methods:_sweepHistory()
 			table.insert(stale, key)
 		end
 	end
-	if #stale == 0 then
+	const idle: { any } = {}
+	for size, list in self.fxFree do
+		for i = #list, 1, -1 do
+			if self.fxFrameNo - list[i].freed > 600 then
+				table.insert(idle, table.remove(list, i))
+			end
+		end
+		if #list == 0 then
+			self.fxFree[size] = nil
+		end
+	end
+	if #stale == 0 and #idle == 0 then
 		return
 	end
 	self.L.vkDeviceWaitIdle(self.dev)
+	for _, t in idle do
+		self:_destroyTarget(t)
+	end
 	for _, key in stale do
 		for _, e in self.fxHistory[key].entries do
 			for _, t in e.t do
@@ -149,14 +191,16 @@ function methods:_sweepHistory()
 	end
 end
 
-function methods:_beginPass(cb: any, pass: any, framebuffer: any, clearCount: number)
+-- w, h: the size of the framebuffer's images (default: the window's)
+function methods:_beginPass(cb: any, pass: any, framebuffer: any, clearCount: number, w: number?, h: number?)
+	const pw, ph = w or self.width, h or self.height
 	vk.set(self.rpBeginAux, "VkRenderPassBeginInfo", {
-		renderPass = pass, framebuffer = framebuffer, width = self.width, height = self.height,
+		renderPass = pass, framebuffer = framebuffer, width = pw, height = ph,
 		clearValueCount = clearCount, pClearValues = self.layerClear,
 	})
 	self.L.vkCmdBeginRenderPass(cb, self.rpBeginAux, 0)
-	self:_setViewport(cb, 0, 0, self.width, self.height)
-	self:_setScissor(cb, 0, 0, self.width, self.height)
+	self:_setViewport(cb, 0, 0, pw, ph)
+	self:_setScissor(cb, 0, 0, pw, ph)
 end
 
 -- Renders one layer (its children were prepared first) and runs its effect chain; node.result is the image to draw.
@@ -171,9 +215,13 @@ function methods:_renderLayer(cb: any, node: any)
 	end
 	node.scissor = { sx, sy, sw, sh }
 
-	const layer = self:_acquireTarget()
-	self:_beginPass(cb, self.layerPass, layer.fbLayer, 2)
+	-- the layer's content is drawn at its own (maybe lower) resolution: the same commands, with the viewports / scissors scaled (see _replay)
+	const lw: number, lh: number = self:workSize(node.resolution)
+	const layer = self:_acquireTarget(lw, lh)
+	self:_beginPass(cb, self.layerPass, layer.fbLayer, 2, lw, lh)
+	self.targetW, self.targetH = lw, lh
 	self:_replay(cb, node.children)
+	self.targetW, self.targetH = nil, nil
 	L.vkCmdEndRenderPass(cb)
 	for _, child in node.children do -- their pictures have been consumed
 		if child.kind == "layer" and child.pooled then
@@ -184,24 +232,34 @@ function methods:_renderLayer(cb: any, node: any)
 
 	local src, owned = layer, layer
 	const pc = self.fxPC
-	buffer.writef32(pc, 0, W)
-	buffer.writef32(pc, 4, H)
 	buffer.writef32(pc, 8, self.fxTime)
 	buffer.writef32(pc, 12, self.fxDt)
-	buffer.writef32(pc, 16, self.fxMouse[1])
-	buffer.writef32(pc, 20, self.fxMouse[2])
 	buffer.writeu32(pc, 24, self.fxFrame)
 	for index, e in node.effects do
+		-- the size this pass works at: its own `resolution`, else the layer's
+		const ow: number, oh: number = self:workSize(if e.resolution ~= nil then e.resolution else node.resolution)
+		const kx, ky = ow / W, oh / H
 		local out, hist, prevSet
 		if e.fx.usesPrevious then
-			hist = self:_history(node.key, index, e.path)
+			hist = self:_history(node.key, index, e.path, ow, oh)
 			out, prevSet = hist.t[hist.cur], hist.t[3 - hist.cur].set
 		else
-			out, prevSet = self:_acquireTarget(), self.white.set
+			out, prevSet = self:_acquireTarget(ow, oh), self.white.set
 		end
+		buffer.writef32(pc, 0, ow)
+		buffer.writef32(pc, 4, oh)
+		const mouse: { number } = self.fxMouse
+		buffer.writef32(pc, 16, mouse[1] * kx)
+		buffer.writef32(pc, 20, mouse[2] * ky)
 		fxLoader.pack(pc, e.fx, e.values)
-		self:_beginPass(cb, self.fxPass, out.fbFx, 1)
-		self:_setScissor(cb, sx, sy, sw, sh)
+		self:_beginPass(cb, self.fxPass, out.fbFx, 1, ow, oh)
+		if ow == W and oh == H then
+			self:_setScissor(cb, sx, sy, sw, sh)
+		else
+			const qx0, qy0 = math.floor(sx * kx), math.floor(sy * ky)
+			const qx1, qy1 = math.min(ow, math.ceil((sx + sw) * kx)), math.min(oh, math.ceil((sy + sh) * ky))
+			self:_setScissor(cb, qx0, qy0, math.max(0, qx1 - qx0), math.max(0, qy1 - qy0))
+		end
 		L.vkCmdBindPipeline(cb, 0, e.fx.pipeline)
 		self.setArr2:writeptr(0, src.set)
 		self.setArr2:writeptr(8, prevSet)
@@ -238,6 +296,20 @@ function methods:_replay(cb: any, list: { any })
 	const L = self.L
 	const W, H = self.width, self.height
 	const ui = self.uiBufs[self.frame]
+	-- the size of the image the commands are drawn into: the window's, or a layer's lower `resolution`. Positions stay in window pixels (the UI shader and the model
+	-- projection map them over the whole image), only the viewports, scissors and clear rectangles have to be scaled.
+	const TW, TH = self.targetW or W, self.targetH or H
+	const kx, ky = TW / W, TH / H
+	const scaled = TW ~= W or TH ~= H
+	const function scissor(x: number, y: number, w: number, h: number)
+		if not scaled then
+			self:_setScissor(cb, x, y, w, h)
+			return
+		end
+		const x0, y0 = math.floor(x * kx), math.floor(y * ky)
+		const x1, y1 = math.min(TW, math.ceil((x + w) * kx)), math.min(TH, math.ceil((y + h) * ky))
+		self:_setScissor(cb, x0, y0, math.max(0, x1 - x0), math.max(0, y1 - y0))
+	end
 
 	local bound: string? = nil
 	local boundTex: any = nil
@@ -265,7 +337,7 @@ function methods:_replay(cb: any, list: { any })
 			if cmd.result and s and not cmd.hidden then
 				bound, boundTex = "composite", nil
 				L.vkCmdBindPipeline(cb, 0, self.fxCompositePipeline)
-				self:_setScissor(cb, s[1], s[2], s[3], s[4])
+				scissor(s[1], s[2], s[3], s[4])
 				self.setArr:writeptr(0, cmd.result.set)
 				L.vkCmdBindDescriptorSets(cb, 0, self.uiLayout, 0, 1, self.setArr, 0, nil)
 				L.vkCmdDraw(cb, 3, 1, 0, 0)
@@ -274,7 +346,7 @@ function methods:_replay(cb: any, list: { any })
 			if cmd.kind == "quads" then
 				if cmd.count > 0 then
 					useUI(cmd.dither)
-					self:_setScissor(cb, cx, cy, cw, ch)
+					scissor(cx, cy, cw, ch)
 					const wantSet = if cmd.interp == 1 then cmd.tex:nearestSet() else cmd.tex.set
 					if lastUiMode ~= cmd.interp then
 						lastUiMode = cmd.interp
@@ -306,15 +378,22 @@ function methods:_replay(cb: any, list: { any })
 						then (if cmd.cull then self.modelPipelineDitherCull else self.modelPipelineDither)
 						else (if cmd.cull then self.modelPipelineCull else self.modelPipeline)
 					L.vkCmdBindPipeline(cb, 0, pipeline)
-					self:_setViewport(cb, mx, my, mw, mh)
-					self:_setScissor(cb, vx0, vy0, vx1 - vx0, vy1 - vy0)
-					vk.set(self.clearRect, "VkClearRect", { x = vx0, y = vy0, width = vx1 - vx0, height = vy1 - vy0 })
+					self:_setViewport(cb, mx * kx, my * ky, mw * kx, mh * ky)
+					scissor(vx0, vy0, vx1 - vx0, vy1 - vy0)
+					if scaled then
+						const rx0, ry0 = math.floor(vx0 * kx), math.floor(vy0 * ky)
+						vk.set(self.clearRect, "VkClearRect", { x = rx0, y = ry0, width = math.max(0, math.min(TW, math.ceil(vx1 * kx)) - rx0), height = math.max(0, math.min(TH, math.ceil(vy1 * ky)) - ry0) })
+					else
+						vk.set(self.clearRect, "VkClearRect", { x = vx0, y = vy0, width = vx1 - vx0, height = vy1 - vy0 })
+					end
 					if cmd.clear == nil or cmd.clear == "all" then
 						L.vkCmdClearAttachments(cb, 1, self.clearAtt, 1, self.clearRect) -- reset depth (+ stencil) inside the view
 					elseif cmd.clear == "stencil" and self.hasStencil then
 						L.vkCmdClearAttachments(cb, 1, self.clearAttStencil, 1, self.clearRect)
 					end
 					L.vkCmdPushConstants(cb, self.modelLayout, C.SHADER_VERTEX, 0, 96, cmd.pc)
+					self.skinOffArr:writeu32(0, cmd.skinOffset or self:_skinNullOffset()) -- set 7: the bone palette of the pose (the unused entry for models without one)
+					L.vkCmdBindDescriptorSets(cb, 0, self.modelLayout, 7, 1, self.skinSetArr, 1, self.skinOffArr)
 					if not isMask then
 						const mat = cmd.material
 						const white = self.white.set
@@ -372,8 +451,8 @@ function methods:_replay(cb: any, list: { any })
 					self.bufArr:writeptr(0, cmd.model.buf.buffer)
 					self.offArr:writeu64(0, 0)
 					L.vkCmdBindVertexBuffers(cb, 0, 1, self.bufArr, self.offArr)
-					L.vkCmdDraw(cb, cmd.model.vertexCount, 1, 0, 0)
-					self:_setViewport(cb, 0, 0, W, H)
+					L.vkCmdDraw(cb, cmd.drawCount or cmd.model.vertexCount, 1, cmd.drawFirst or 0, 0) -- the vertices of the LOD
+					self:_setViewport(cb, 0, 0, TW, TH)
 				end
 			end
 		end
@@ -446,6 +525,10 @@ function methods:endFrame()
 		self.needsRecreate = true
 	else
 		vk.check(r, "vkQueuePresentKHR")
+	end
+
+	if self.capturing and self.captureReq ~= nil then
+		self:_runCapture() -- a screenshot was asked for: replay this frame's commands at the asked size (capture.luau)
 	end
 
 	self.frame = self.frame % FRAMES + 1

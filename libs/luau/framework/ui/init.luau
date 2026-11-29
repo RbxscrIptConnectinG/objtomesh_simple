@@ -114,7 +114,7 @@
 	                 (the icon). svgColor = what `currentColor` means in the file ({r,g,b,a} 0..1 or a CSS colour), svgScale (default 1, e.g. 2 for
 	                 extra sharpness), svgDelay (default 0.12), svgMaxSize (default 2048 px per side), svgBleed (see image/svg). svg replaces
 	                 `texture` (Image) / `image` (Button); set svg = nil to go back. gui:clearSvgCache() re-reads files. See image/svg for what is supported.
-	ModelView:       highlight = { fillColor, fillTransparency, outlineColor, outlineTransparency, outlineThickness, outlineStyle ("Round" default | "Miter" | "Bevel"), depthMode } (real highlight: flat fill over the visible
+	ModelView:       highlight = { fillColor, fillTransparency, outlineColor, outlineTransparency, outlineThickness, outlineStyle ("Round" default | "Miter" | "Bevel"), depthMode, resolution (a cap: 0.5 or { 720, 720 }, saves GPU), lowResEdge ("Smooth" default | "Sharp": with a lower resolution, hide or show the small pixels) } (real highlight: flat fill over the visible
 	                 surface + smooth outline up to 32 px, made in screen space from a depth tested mask; see README), modelTransparencyMethod ("blend" default | "dither" dot-pattern; applies to the model's imageTransparency / modelColor alpha; the ModelView `transparencyMethod` is its background), imageTransparency (0..1, fades the rendered model only; `transparency` fades the background only), model, texture, modelColor, yaw, pitch, zoom, fov, autoRotate (rad/s), zoomable,
 	                 doubleSided (default true; false culls back faces - faster, but triangles must wind counter-clockwise)
 	                 Material maps (textures or file paths, red channel): normalMap (tangent space), roughnessMap, metalnessMap, ambientOcclusionMap; values: roughness (multiplies the
@@ -126,7 +126,8 @@
 	                 over the whole scene render (background excluded); `shaders` works as on every widget.
 	shaders (any widget): { ["datamosh.glsl"] = { blockSize = 24 }, ["chromatic.glsl"] = { order = 1 } } - GLSL effect files run over the widget's own drawing
 	                 (background, image, text, model; not its children, border or scrollbar). viewShaders (ModelView): the same, for the model render only.
-	                 See README "Effect shaders" and fx.luau for the file format.
+	                 `resolution = 0.5` or `{ 1280, 720 }` in an effect's table makes that pass run smaller than the window (a cap, to save GPU; same key in `highlight` and in
+	                 the environment's ambientOcclusion). Ships: datamosh, chromatic, pixelate. See README "Effect shaders" and fx.luau for the file format.
 	ScrollingFrame:  scrollY, scrollSpeed, scrollbarColor, thumbColor  (always clips; wheel + scrollbar drag)
 
 ]]

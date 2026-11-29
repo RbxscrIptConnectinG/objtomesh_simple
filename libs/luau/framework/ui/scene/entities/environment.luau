@@ -18,7 +18,10 @@
 	  bias             constant part of the shadow bias, in world units (default 0.03). On top of it the shader adds a part that follows the texel size, the filter
 	                   width (softness) and the angle between the surface and the sun, so coarse maps and wide softness need no tuning. Raise it when surfaces still
 	                   look speckled, lower it when shadows detach from their objects.
-	  ambientOcclusion false (default) | true | table, see below
+	  lodDistance      level of detail: a model with several LODs (renderer model.lodCount) is drawn with LOD n once the camera is n * lodDistance away
+                   from it (distance from the camera to the middle of the model): with 100, LOD 0 up to 100 units, LOD 1 from 100, LOD 2 from 200, and so on; a model with
+                   fewer LODs stays on its last one. Default 100. 0 or false = never switch (always LOD 0). A model's own `lod` field overrides it.
+  ambientOcclusion false (default) | true | table, see below
 	These fields used to be options of the Sun (sun.ambient, sun.shadows, sun.strength -> shadowStrength, sun.shadowSize, sun.softness, sun.bakedSoftness, sun.bias).
 
 	AMBIENT OCCLUSION (screen space, SSAO): creases, the foot of a wall, the space between two close models get darker because less of the sky can reach them.
@@ -33,6 +36,9 @@
 	  blur         0..4: radius of the depth aware blur in pixels (default 3; 0 = raw noise)
 	  directLight  0..1: how much the occlusion also darkens the SUNlight (default 0 = ambient light only, which is the physically sensible choice; a little (0.2) makes the
 	               corners read stronger)
+	  resolution   the size the occlusion is made at, to save GPU time (default: the window's size). A cap, never above the window's size: a number is a scale factor
+	               (0.5 = half the width and height, about a quarter of the cost), { 1280, 720 } is a box the window is scaled down to fit (keeping its aspect ratio). The
+	               result is stretched over the picture, so it is softer and a faint halo can show at the edges of models. `blur` counts pixels of that size.
 ]]
 
 const EnvironmentClass = {}
@@ -47,6 +53,7 @@ export type OcclusionOptions = {
 	samples: number?,
 	blur: number?,
 	directLight: number?,
+	resolution: (number | { number } | boolean)?, -- see above; false / nil = the window's size
 }
 
 export type Occlusion = {
@@ -57,6 +64,7 @@ export type Occlusion = {
 	samples: number,
 	blur: number,
 	directLight: number,
+	resolution: any, -- nil | false | number | { w, h }
 }
 
 export type EnvironmentData = {
@@ -69,6 +77,7 @@ export type EnvironmentData = {
 	softness: number,
 	bakedSoftness: number,
 	bias: number,
+	lodDistance: number, -- 0 = no level of detail switching
 	ambientOcclusion: any, -- false | true | OcclusionOptions
 }
 
@@ -84,6 +93,7 @@ export type EnvironmentOptions = {
 	softness: number?,
 	bakedSoftness: number?,
 	bias: number?,
+	lodDistance: (number | boolean)?,
 	ambientOcclusion: (boolean | OcclusionOptions)?,
 }
 
@@ -99,6 +109,7 @@ function EnvironmentClass.new(options: EnvironmentOptions?): Environment
 		softness = o.softness or 1.5,
 		bakedSoftness = o.bakedSoftness or 2,
 		bias = o.bias or 0.03,
+		lodDistance = if type(o.lodDistance) == "number" then math.max(o.lodDistance, 0) elseif o.lodDistance == false then 0 else 100,
 		ambientOcclusion = if o.ambientOcclusion == nil then false else o.ambientOcclusion,
 	}
 	return setmetatable(data, EnvironmentClass)
@@ -117,7 +128,7 @@ function EnvironmentClass.from(value: any): Environment
 	return EnvironmentClass.new({
 		ambient = t.ambient, ambientIntensity = t.ambientIntensity, nightAmbient = t.nightAmbient,
 		shadows = t.shadows ~= false, shadowStrength = t.shadowStrength, shadowSize = t.shadowSize,
-		softness = t.softness, bakedSoftness = t.bakedSoftness, bias = t.bias, ambientOcclusion = t.ambientOcclusion,
+		softness = t.softness, bakedSoftness = t.bakedSoftness, bias = t.bias, lodDistance = t.lodDistance, ambientOcclusion = t.ambientOcclusion,
 	})
 end
 
@@ -139,6 +150,7 @@ function EnvironmentClass.occlusion(self: Environment): Occlusion?
 		samples = math.clamp(math.floor(tonumber(t.samples) or 12), 1, 32),
 		blur = math.clamp(math.floor(tonumber(t.blur) or 3), 0, 4),
 		directLight = math.clamp(tonumber(t.directLight) or 0, 0, 1),
+		resolution = if t.resolution == nil then false else t.resolution,
 	}
 end
 

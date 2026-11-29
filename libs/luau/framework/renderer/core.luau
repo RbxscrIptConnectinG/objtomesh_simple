@@ -10,6 +10,8 @@ export type Options = {
 	transparent: boolean?, -- present with premultiplied alpha so the window is see-through where nothing is drawn (clear colour defaults to 0,0,0,0); needs a window created with transparent = true and a driver that offers it: check renderer.transparentActive
 	maxVertices: number?, -- per-frame UI vertex capacity (default 65536 = ~10k quads)
 	effectDir: string?, -- extra folder searched for effect shaders (`shaders` / `viewShaders` props); "libs/luau/framework/renderer/shaders/effects" is always searched
+	embedMode: boolean?, -- true = the shaders come only from `shadersBuffers` (GLSL text or SPIR-V): no shader folder is read, no .spv cache is written, effect files are found by name in `shadersBuffers`
+	shadersBuffers: { [string]: any }?, -- embedMode: { uiVert = buffer, uiFrag, uiFragDither, modelVert, modelFrag, modelFragDither, shadowVert, shadowFrag, highlightVert, highlightFrag, aoDepthFrag, fxVert, fxComposite (all required) } + any other file by its name: { ["material.glsl"] = buffer, ["ssao.glsl"] = buffer, ... }
 	shaders: any?, -- "folder" (default: "libs/luau/framework/renderer/shaders") | { uiVert/uiFrag/modelVert/modelFrag/modelFragDither/uiFragDither = "file.vert|.frag|.spv" | SPIR-V buffer } | { libraryPath = shaderc library path, shaders = either of the former }
 }
 

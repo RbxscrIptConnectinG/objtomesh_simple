@@ -194,10 +194,61 @@ const function defaultShaderDir(): string
 	return zune.fs.path.join(if dir and dir ~= "" then dir else ".", "shaders")
 end
 
+-- Keys of `shadersBuffers` that name a stock shader: the name of configs/shaders.luau ("highlightVert"), in any capitalisation or spelling ("highlightvert", "highlight_vert")
+-- or the stock file name ("highlight.vert"). Every other key is a file by its name ("material.glsl", "ssao.glsl"): an `#include` target or an effect file.
+const function normalizeKey(key: string): string
+	return (string.lower((string.gsub(key, "[^%w]", ""))))
+end
+const STOCK_BY_KEY: { [string]: string } = {}
+for name, file in SHADER_FILES do
+	STOCK_BY_KEY[normalizeKey(name)] = name
+	STOCK_BY_KEY[normalizeKey(file)] = name
+end
+
+-- shadersBuffers -> (stock: { [name]: buffer }, files: { [file name]: buffer | string }). Errors name every stock shader that is missing.
+const function collectEmbedded(buffers: any): ({ [string]: buffer }, { [string]: any })
+	if type(buffers) ~= "table" then
+		error("vkui: embedMode needs shadersBuffers = { uiVert = <buffer>, ... } (GLSL text or SPIR-V of every stock shader)", 0)
+	end
+	const stock: { [string]: buffer } = {}
+	const files: { [string]: any } = {}
+	for key, value in buffers do
+		if type(key) ~= "string" or (type(value) ~= "buffer" and type(value) ~= "string") then
+			error(`vkui: shadersBuffers[{tostring(key)}] must be a buffer (or a string) with the shader file's bytes`, 0)
+		end
+		const name = STOCK_BY_KEY[normalizeKey(key)]
+		if name ~= nil then
+			stock[name] = if type(value) == "string" then buffer.fromstring(value) else value
+		else
+			files[string.match(key, "([^/\\]+)$") or key] = value
+		end
+	end
+	const missing: { string } = {}
+	for name in SHADER_FILES do
+		if stock[name] == nil then
+			table.insert(missing, name)
+		end
+	end
+	if #missing > 0 then
+		table.sort(missing)
+		error(`vkui: embedMode: shadersBuffers lacks {table.concat(missing, ", ")}`, 0)
+	end
+	return stock, files
+end
+
 -- overrides: nil | "folder" holding the standard shader files | { [name]: "path" | buffer holding a .spv or GLSL text } (any subset; the rest come from the default folder)
 --   or { libraryPath = ..., shaders = <either of the above> }
 -- Shaders are GLSL (.vert / .frag, compiled by shader.luau) or precompiled .spv files.
-function methods:_createPipelines(overrides: any)
+-- With `options.embedMode` the stock shaders come from `options.shadersBuffers` instead (see collectEmbedded): no folder is read, no .spv is written, and the effect files
+-- ("ssao.glsl", "outline.glsl", ...) are looked up by name in the same table (self.embedFiles, used by fx.luau). `overrides` then only matters for its libraryPath.
+function methods:_createPipelines(overrides: any, options: any?)
+	const embed = options ~= nil and options.embedMode == true
+	local embedded: { [string]: buffer } = {}
+	if embed then
+		embedded, self.embedFiles = collectEmbedded(options.shadersBuffers)
+	else
+		self.embedFiles = nil
+	end
 	-- accepted: "folder" | { libraryPath = "shaderc library", shaders = "folder" | { name = "file" } } | { name = "file" } (per shader)
 	local shaders = overrides
 	if type(overrides) == "table" and (overrides.libraryPath ~= nil or overrides.shaders ~= nil) then
@@ -206,9 +257,16 @@ function methods:_createPipelines(overrides: any)
 		end
 		shaders = overrides.shaders
 	end
+	if embed and shaders ~= nil then
+		warn("vkui: embedMode ignores the `shaders` folder / file overrides (use shadersBuffers)")
+		shaders = nil
+	end
 	const dir = if type(shaders) == "string" then shaders else defaultShaderDir()
 	const custom: { [string]: any } = if type(shaders) == "table" then shaders else {}
 	const function code(name: string): any
+		if embed then
+			return shaderLoader.load(embedded[name], { stage = if string.find(name, "Vert") then "vert" else "frag", includes = self.embedFiles, name = SHADER_FILES[name] })
+		end
 		const entry = custom[name] or zune.fs.path.join(dir, SHADER_FILES[name])
 		if type(entry) == "string" then
 			return shaderLoader.load(entry, { cache = true })
@@ -228,13 +286,15 @@ function methods:_createPipelines(overrides: any)
 			shadowVert = self:_shaderModule(code("shadowVert")), shadowFrag = self:_shaderModule(code("shadowFrag")),
 		}
 		self.fxDirs = {}
-		if self.effectDirOpt then
-			table.insert(self.fxDirs, self.effectDirOpt)
+		if not embed then
+			if self.effectDirOpt then
+				table.insert(self.fxDirs, self.effectDirOpt)
+			end
+			table.insert(self.fxDirs, zune.fs.path.join(dir, "effects"))
+			-- the built-in outline.glsl (`outlineContent`) is found in any of these shader folders, wherever the shader root is laid out
+			table.insert(self.fxDirs, zune.fs.path.join(dir, "glsl"))
+			table.insert(self.fxDirs, zune.fs.path.join(dir, "addons", "effects"))
 		end
-		table.insert(self.fxDirs, zune.fs.path.join(dir, "effects"))
-		-- the built-in outline.glsl (`outlineContent`) is found in any of these shader folders, wherever the shader root is laid out
-		table.insert(self.fxDirs, zune.fs.path.join(dir, "glsl"))
-		table.insert(self.fxDirs, zune.fs.path.join(dir, "addons", "effects"))
 
 		self.uiLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
 			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 1, pSetLayouts = vk.ptrArray({ self.dsl }, a),
@@ -245,9 +305,10 @@ function methods:_createPipelines(overrides: any)
 		}, a))
 		self.modelLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
 			-- sets: 0 base colour, 1 normal map, 2 roughness map, 3 metalness map, 4 ambient occlusion map (the white texture when there is none),
-			-- 5 sun + shadows (dynamic uniform entry + the two shadow maps, see shadows.luau), 6 the ambient occlusion image of the view (the white texture when there is none)
-			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 7, pSetLayouts = vk.ptrArray({ self.dsl, self.dsl, self.dsl, self.dsl, self.dsl, self.shadowDsl, self.dsl }, a),
-			pushConstantRangeCount = 2, -- vertex: MVP + light + colour (96 bytes); fragment: mode, flags, camera, roughness, metalness, occlusion (32 bytes, see material.glsl)
+			-- 5 sun + shadows (dynamic uniform entry + the two shadow maps, see shadows.luau), 6 the ambient occlusion image of the view (the white texture when there is none),
+			-- 7 the bone palette of a skinned draw (dynamic uniform entry, see skin.luau)
+			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 8, pSetLayouts = vk.ptrArray({ self.dsl, self.dsl, self.dsl, self.dsl, self.dsl, self.shadowDsl, self.dsl, self.skinDsl }, a),
+			pushConstantRangeCount = 2, -- vertex: MVP + light + skinned flag + colour (96 bytes); fragment: mode, flags, camera, roughness, metalness, occlusion (32 bytes, see material.glsl)
 			pPushConstantRanges = vk.newArray("VkPushConstantRange", {
 				{ stageFlags = C.SHADER_VERTEX, offset = 0, size = 96 }, { stageFlags = C.SHADER_FRAGMENT, offset = 96, size = 32 },
 			}, a),
@@ -278,6 +339,8 @@ function methods:_createPipelines(overrides: any)
 			{ location = 0, binding = 0, format = C.FORMAT_R32G32B32_SFLOAT, offset = 0 },
 			{ location = 1, binding = 0, format = C.FORMAT_R32G32B32_SFLOAT, offset = 12 },
 			{ location = 2, binding = 0, format = C.FORMAT_R32G32_SFLOAT, offset = 24 },
+			{ location = 3, binding = 0, format = C.FORMAT_R8G8B8A8_UINT, offset = 32 }, -- bone numbers (shaders/skin.glsl)
+			{ location = 4, binding = 0, format = C.FORMAT_R8G8B8A8_UNORM, offset = 36 }, -- bone weights
 		}
 		-- two variants: both sides drawn (default) and back-face culling (doubleSided = false)
 		self.modelPipeline = self:_createPipeline(self.mods.modelVert, self.mods.modelFrag, self.modelLayout, MODEL_STRIDE, modelAttrs, true, true, 0)

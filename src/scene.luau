@@ -7,31 +7,66 @@ const ui = require("@libs/luau/framework/ui")
 const obj = require("@core/mesh/parsers/obj")
 const scene = require("@libs/luau/framework/ui/scene")
 const CFrame = require("@core/cframe")
+const mesh = require("@core/mesh")
 
 const BAKE_RESOLUTION = 4096 -- pixels per side of the baked shadow map (the device limit applies); try 1024 to see the texels
 const SUN_MOVES = false -- true: the sun circles slowly. The baked shadows then no longer match, so the static models fall back to dynamic shadows (a warning says so)
 const fs = zune.fs
-const coordination = require("@toMesh/utils/coordination")
+
 const app = ui.createApp({
 	width = 960,
 	height = 600,
 	title = "vkui scene",
 
-	glfwPath = fs.path.join(coordination.bin, "glfw3.dll"),
+	glfwPath = fs.embedFile("@bin/glfw3.dll"), --fs.path.join(coordination.bin, "glfw3.dll"),
 	resizable = true,
-	debug = { library = fs.path.join(coordination.bin, "imgui.dll") },
+	debug = {
+		library = fs.embedFile("@bin/imgui.dll"), --fs.path.join(coordination.bin, "imgui.dll"),
+	},
 	renderer = {
 		libraryPath = "vulkan-1.dll",
 	},
 	shaders = {
-		libraryPath = fs.path.join(coordination.bin, "shaderc_shared.dll"),
+		libraryPath = fs.embedFile("@bin/shaderc_shared.dll"), --fs.path.join(coordination.bin, "shaderc_shared.dll"),
 		--shaders = "./assets/toMesh/bin/shaders",
 	},
 	--effectDir = "./assets/toMesh/bin/shaders/addons/effects",
 	vsync = true,
-	font = "./assets/toMesh/fonts/Inconsolata/Inconsolata-VariableFont_wdth,wght.ttf",
+	font = fs.embedFile("@assets/fonts/Inconsolata/Inconsolata-VariableFont_wdth,wght.ttf"), --"./assets/toMesh/fonts/Inconsolata/Inconsolata-VariableFont_wdth,wght.ttf",
 
 	windowTheme = { dark = "auto", caption = "accent" },
+
+	embedMode = true,
+	shadersBuffers = {
+		uiVert = fs.embedFile("@assets/bin/shaders/vert/ui.vert"),
+		uiFrag = fs.embedFile("@assets/bin/shaders/frag/ui.frag"),
+		uiFragDither = fs.embedFile("@assets/bin/shaders/frag/ui_dither.frag"),
+		modelVert = fs.embedFile("@assets/bin/shaders/vert/model.vert"),
+		shadowVert = fs.embedFile("@assets/bin/shaders/vert/shadow.vert"), --"shadow.vert",
+		shadowFrag = fs.embedFile("@assets/bin/shaders/frag/shadow.frag"), --"shadow.frag",
+		modelFrag = fs.embedFile("@assets/bin/shaders/frag/model.frag"), --"model.frag",
+		modelFragDither = fs.embedFile("@assets/bin/shaders/frag/model_dither.frag"), --"model_dither.frag",
+		highlightVert = fs.embedFile("@assets/bin/shaders/vert/highlight.vert"), --"highlight.vert",
+		highlightFrag = fs.embedFile("@assets/bin/shaders/frag/highlight.frag"), --"highlight.frag",
+		aoDepthFrag = fs.embedFile("@assets/bin/shaders/frag/ao_depth.frag"), --"ao_depth.frag",
+		fxVert = fs.embedFile("@assets/bin/shaders/addons/fx.vert"), --"fx.vert",
+		fxComposite = fs.embedFile("@assets/bin/shaders/addons/fx_composite.frag"), --"fx_composite.frag",
+
+		["material.glsl"] = fs.embedFile("@assets/bin/shaders/glsl/material.glsl"),
+		["skin.glsl"] = fs.embedFile("@assets/bin/shaders/glsl/skin.glsl"),
+		["shadow.glsl"] = fs.embedFile("@assets/bin/shaders/glsl/shadow.glsl"),
+		["filters.glsl"] = fs.embedFile("@assets/bin/shaders/glsl/filters.glsl"),
+
+		["chromatic.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/chromatic.glsl"),
+		["datamosh.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/datamosh.glsl"),
+		["highlight_jump.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/highlight_jump.glsl"),
+		["highlight_seed.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/highlight_seed.glsl"),
+		["highlight.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/highlight.glsl"),
+		["outline.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/outline.glsl"),
+		["pixelate.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/pixelate.glsl"),
+		["ssao_blur.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/ssao_blur.glsl"),
+		["ssao.glsl"] = fs.embedFile("@assets/bin/shaders/addons/effects/ssao.glsl"),
+	},
 })
 const renderer = app.renderer
 
@@ -56,7 +91,7 @@ f 4/1 8/4 7/3 3/2
 f 1/1 2/2 6/3 5/4
 ]]
 
-const cube = renderer:createModel(obj(CUBE))
+const cube = renderer:createModel(obj(CUBE, true)) --mesh.advanced.decompile(fs.readFileSync("src/mesh_test/mesh.mesh")):read():meshData()) --obj(CUBE))
 
 const world = scene.new()
 world.camera.cframe = CFrame.new(vector.create(0, 3, 9), vector.create(0, 0, 0)) -- at (0,3,9), looking at the origin
@@ -67,13 +102,18 @@ const left = world:addModel(
 	cube,
 	0.7,
 	CFrame.new(-3, 0, 0),
-	{ color = { 0.3, 0.7, 1, 1 }, highlight = { outlineThickness = 3 } }
+	{ color = { 0.3, 0.7, 1, 1 }, highlight = { outlineThickness = 3, resolution = 0.5, lowResEdge = "sharp" } }
 )
 const right = world:addModel(cube, vector.create(0.5, 1.2, 0.5), CFrame.new(3, 0, 0), {
 	color = { 0.4, 1, 0.5, 1 },
 	shaders = { ["chromatic.glsl"] = { offset = 4 } }, -- only this object goes through the effect (see README, "Effect shaders")
 })
-const glass = world:addModel(cube, 1.5, CFrame.new(0, 0, 3), { color = { 1, 1, 1, 1 }, transparency = 0.6 })
+const glass = world:addModel(
+	cube,
+	1.5,
+	CFrame.new(0, 0, 3),
+	{ color = { 1, 1, 1, 1 }, transparency = 0.6, transparencyMethod = "dither" }
+)
 
 -- the sun: yaw / pitch in radians
 const sun = world:setSun({ yaw = math.rad(35), pitch = math.rad(40) })

@@ -199,6 +199,7 @@ const function new(Renderer: any, glfw: any, window: any, options: core.Options?
 	-- VkPhysicalDeviceLimits starts at byte 296 of VkPhysicalDeviceProperties: maxImageDimension1D, then maxImageDimension2D
 	L.vkGetPhysicalDeviceProperties(self.pd, props)
 	self.maxShadowDim = math.min(props:readu32(300), 8192)
+	self.maxImageDim = props:readu32(300) -- maxImageDimension2D: the biggest screenshot side (capture.luau)
 	-- resets depth (1.0) and stencil (0) inside a model view
 	self.clearAtt = vk.new("VkClearAttachment", {
 		aspectMask = if self.hasStencil then 6 else C.ASPECT_DEPTH, colorAttachment = 0, v0 = 1.0, v1 = 0,
@@ -211,10 +212,11 @@ const function new(Renderer: any, glfw: any, window: any, options: core.Options?
 		error("vulkan: window has zero size at startup")
 	end
 	self:_createShadowObjects()
+	self:_createSkinObjects()
 	self:_createRenderPass()
 	self:_createFramebuffers()
 	self.effectDirOpt = o.effectDir
-	self:_createPipelines(o.shaders)
+	self:_createPipelines(o.shaders, o)
 
 	-- per-frame UI vertex buffers + CPU staging
 	self.uiBufs = {}
@@ -280,6 +282,7 @@ function methods:destroy()
 	for m in self.models do m:destroy() end
 	for _, b in self.uiBufs do self:_destroyBuffer(b) end
 	self:_destroyShadows()
+	self:_destroySkin()
 	L.vkDestroyPipeline(dev, self.uiPipeline, nil)
 	L.vkDestroyPipeline(dev, self.modelPipeline, nil)
 	L.vkDestroyPipeline(dev, self.modelPipelineCull, nil)
@@ -289,6 +292,8 @@ function methods:destroy()
 	L.vkDestroyPipeline(dev, self.modelPipelineDepthCull, nil)
 	L.vkDestroyPipeline(dev, self.hlMaskPipeline, nil)
 	L.vkDestroyPipeline(dev, self.hlMaskPipelineCull, nil)
+	L.vkDestroyPipeline(dev, self.aoPipeline, nil)
+	L.vkDestroyPipeline(dev, self.aoPipelineCull, nil)
 	for _, e in self.fxCache do L.vkDestroyPipeline(dev, e.pipeline, nil) end
 	L.vkDestroyPipeline(dev, self.fxCompositePipeline, nil)
 	L.vkDestroyPipelineLayout(dev, self.fxLayout, nil)

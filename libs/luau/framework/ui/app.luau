@@ -18,17 +18,15 @@ const App = {}
 App.__index = App
 
 export type AppOptions = {
-	width: number?,
-	height: number?,
-	title: string?,
-	resizable: boolean?,
-	glfwPath: string?,
-	renderer: any?,
+	width: number?, height: number?, title: string?, resizable: boolean?,
+	glfwPath: string?, renderer: any?,
 	font: any?, -- default font: path to a .ttf/.otf file, a buffer holding one, or a font object
 	-- shaders: "folder"                                  folder with ui.vert ui.frag model.vert model.frag model_dither.frag
 	--          { libraryPath = "shaderc_shared.dll",     where the shaderc library is (optional, searched automatically otherwise)
 	--            shaders = "folder" | { modelFrag = "my/water.frag", ... } }   (optional; default: "libs/luau/framework/renderer/shaders")
 	shaders: any?,
+	embedMode: boolean?, -- true = shaders are embedded in the executable: nothing is read from a shader folder and no .spv file is written; give every shader as a buffer in `shadersBuffers`
+	shadersBuffers: { [string]: any }?, -- embedMode: { uiVert = fs.EmbedFile("ui.vert"), ..., ["material.glsl"] = fs.EmbedFile("material.glsl") } (see renderer/core.luau for the full list); each buffer is GLSL text or SPIR-V
 	effectDir: string?, -- extra folder searched for effect shader files (`shaders` / `viewShaders` props); "libs/luau/framework/renderer/shaders/effects" is always searched
 	ZIndexBehavior: string?, -- "Sibling" (default) or "Global"; can be changed later via app.root.ZIndexBehavior
 	transparent: boolean?, -- see-through window where nothing is drawn (alpha 0 clear colour, premultiplied present); falls back to opaque with a warning when the driver can't (app.renderer.transparentActive tells)
@@ -45,13 +43,7 @@ const function createApp(framework: any, opts: AppOptions?): any
 	const o: AppOptions = opts or {}
 	glfw.init(o.glfwPath)
 	const window, err = glfw.createWindow(o.width or WINDOW.width, o.height or WINDOW.height, o.title or WINDOW.title, {
-		noApi = true,
-		resizable = o.resizable,
-		visible = if o.transparent then false else nil,
-		transparent = o.transparent,
-		decorated = o.decorated,
-		floating = o.floating,
-		mousePassthrough = o.mousePassthrough,
+		noApi = true, resizable = o.resizable, visible = if o.transparent then false else nil, transparent = o.transparent, decorated = o.decorated, floating = o.floating, mousePassthrough = o.mousePassthrough,
 	})
 	if not window then
 		glfw.terminate()
@@ -75,11 +67,16 @@ const function createApp(framework: any, opts: AppOptions?): any
 	if o.effectDir ~= nil then
 		rendererOptions.effectDir = o.effectDir
 	end
+	if o.embedMode ~= nil then
+		rendererOptions.embedMode = o.embedMode
+	end
+	if o.shadersBuffers ~= nil then
+		rendererOptions.shadersBuffers = o.shadersBuffers
+	end
 	if o.transparent then
 		rendererOptions.transparent = true
 	end
 	const ok, renderer = pcall(Renderer.new, glfw, window, rendererOptions)
-	--const renderer = Renderer.new(glfw, window, rendererOptions)
 	if not ok then
 		window:destroy()
 		glfw.terminate()
@@ -121,14 +118,7 @@ const function createApp(framework: any, opts: AppOptions?): any
 			error(fontErr, 0)
 		end
 	end
-	const app: any = setmetatable({
-		glfw = glfw,
-		window = window,
-		renderer = proxy,
-		gui = gui,
-		root = gui.root,
-		constantUpdate = o.constantUpdate == true,
-	}, App)
+	const app: any = setmetatable({ glfw = glfw, window = window, renderer = proxy, gui = gui, root = gui.root, constantUpdate = o.constantUpdate == true }, App)
 	if o.debug ~= nil and o.debug ~= false then
 		-- Dear ImGui debugging overlay (F3), see ui/imgui/debug.luau; needs the vkui_imgui library (ui/imgui/BUILD.md). A failure is reported, the app keeps running.
 		const okDebug, debugOrErr = pcall(function()
@@ -265,6 +255,7 @@ function App:destroy()
 	self.window:destroy()
 	glfw.terminate()
 end
+
 
 return {
 	App = App,

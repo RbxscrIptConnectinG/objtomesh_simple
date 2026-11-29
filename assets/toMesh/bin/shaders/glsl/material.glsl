@@ -13,6 +13,7 @@ layout(set = 1, binding = 0) uniform sampler2D normalTex;
 layout(set = 2, binding = 0) uniform sampler2D roughnessTex;
 layout(set = 3, binding = 0) uniform sampler2D metalnessTex;
 layout(set = 4, binding = 0) uniform sampler2D occlusionTex;
+layout(set = 6, binding = 0) uniform sampler2D ssaoTex;       // screen space ambient occlusion of the view (red channel, 1 = open), see Renderer:drawOcclusion
 
 layout(push_constant) uniform PCF {
     layout(offset = 96) uint mode;     // interpolation mode of the base texture, see filters.glsl
@@ -74,11 +75,18 @@ float shadowLookup(sampler2D map, vec4 clip, float bias, float texel, float radi
 float sunVisibility(float ndl) {
     int flags = int(sh.params.x + 0.5);
     if (ndl <= 0.0 || (flags & 3) == 0) return 1.0;
-    float slope = 1.0 + 3.0 * (1.0 - ndl);
+    // surfaces that face the sun at a grazing angle change depth faster from texel to texel: the bias grows with tan(angle between normal and sun)
+    float tanTheta = min(sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05), 8.0);
     float v = 1.0;
-    if ((flags & 1) != 0) v = min(v, shadowLookup(shadowDynTex, vShadowDyn, sh.params.y * slope, sh.params.z, sh.params2.x));
-    if ((flags & 2) != 0) v = min(v, shadowLookup(shadowBakedTex, vShadowBaked, sh.params2.z * slope, sh.params.w, sh.params2.y));
+    if ((flags & 1) != 0) v = min(v, shadowLookup(shadowDynTex, vShadowDyn, sh.params.y + sh.params3.x * tanTheta, sh.params.z, sh.params2.x));
+    if ((flags & 2) != 0) v = min(v, shadowLookup(shadowBakedTex, vShadowBaked, sh.params2.z + sh.params3.y * tanTheta, sh.params.w, sh.params2.y));
     return mix(1.0, v, sh.sunColor.a);
+}
+
+// 1 = nothing in the way, down to 0 = fully occluded; draws that are not part of the occlusion pass get 1
+float screenOcclusion() {
+    if ((int(sh.params.x + 0.5) & 8) == 0) return 1.0;
+    return texture(ssaoTex, gl_FragCoord.xy * sh.params4.yz).r;
 }
 
 vec4 shade() {
@@ -89,7 +97,8 @@ vec4 shade() {
         vec3 Ns = normalize(vNormal);
         if (!gl_FrontFacing) Ns = -Ns;
         float ndl0 = max(dot(Ns, normalize(vLight)), 0.0);
-        vec3 lit = sh.ambient.rgb + sh.sunColor.rgb * (ndl0 * sunVisibility(ndl0));
+        float ssao = screenOcclusion();
+        vec3 lit = sh.ambient.rgb * ssao + sh.sunColor.rgb * (ndl0 * sunVisibility(ndl0) * mix(1.0, ssao, sh.params4.x));
         return vec4(base.rgb * vTint.rgb * lit, base.a * vTint.a);
     }
 
@@ -138,9 +147,10 @@ vec4 shade() {
     vec3 spec = min(D * G * F * PI / (4.0 * ndv), vec3(8.0));
     vec3 diffuse = albedo.rgb * (1.0 - metal) * ndl;
     vec3 ambC = sun ? sh.ambient.rgb : vec3(0.3);
-    vec3 ambient = (albedo.rgb * (1.0 - metal) * ambC + F0 * ambC * 0.4) * ao;
+    float ssao = sun ? screenOcclusion() : 1.0;
+    vec3 ambient = (albedo.rgb * (1.0 - metal) * ambC + F0 * ambC * 0.4) * ao * ssao;
     vec3 direct = diffuse * ao + spec * ndl;
-    direct *= sun ? sh.sunColor.rgb * sunVisibility(max(dot(Ng, L), 0.0)) : vec3(0.85);
+    direct *= sun ? sh.sunColor.rgb * sunVisibility(max(dot(Ng, L), 0.0)) * mix(1.0, ssao, sh.params4.x) : vec3(0.85);
 
     return vec4(ambient + direct, albedo.a);
 }

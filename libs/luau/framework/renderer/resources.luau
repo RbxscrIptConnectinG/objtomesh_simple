@@ -5,9 +5,11 @@
 const vk = require("./vk")
 const ffi = zune.ffi
 const imageLib = require("../image")
+const skeletonLib = require("./skeleton")
 const C = vk.C
 
 const MODEL_STRIDE = require("../configs/renderer").MODEL_STRIDE
+const SOURCE_STRIDE = 32 -- bytes per vertex of the mesh tables the parsers produce: position, normal, uv (the model buffer adds the bone numbers and weights)
 
 -- The Renderer methods this file provides; init.luau installs them on the Renderer class.
 const methods: any = {}
@@ -142,8 +144,10 @@ function Texture:destroy()
 	L.vkFreeMemory(r.dev, self.image.memory, nil)
 end
 
--- mesh: a buffer / string holding an .obj file (parsed with meshOptions), or the result of obj.parse / mesh.fromIndexed { vertices: buffer(pos+normal+uv f32, 32 bytes/vertex), vertexCount, center, radius },
--- or a raw parser result { vertices = {{ position = {x,y,z}, normal = {x,y,z}, uv = {u,v} }}, faces = {{ a = i, b = j, c = k }} } (meshOptions -> mesh.fromIndexed)
+-- mesh: a buffer / string holding an .obj file (parsed with meshOptions), or the result of obj.parse / mesh.fromIndexed { vertices: buffer(pos+normal+uv f32, 32 bytes/vertex), vertexCount, center, radius,
+--   lods = { { first, count } }? (vertex ranges of the levels of detail, best first), skin = buffer? (8 bytes per vertex: 4 bone numbers, 4 weights), bones = { { name, parent, position, rotation } }? (see skeleton.luau) },
+-- or a raw parser result { vertices = {{ position = {x,y,z}, normal = {x,y,z}, uv = {u,v} }}, faces = {{ a = i, b = j, c = k }}, lodOffsets, bones, subsets, skinning } (meshOptions -> mesh.fromIndexed)
+-- The model has: vertexCount (all LODs together), lods (the vertex ranges), lodCount, skeleton (nil without bones) and model:newPose().
 function methods:createModel(mesh: any, meshOptions: any?): any
 	if type(mesh) == "buffer" or type(mesh) == "string" then
 		mesh = require("../obj").parse(mesh)
@@ -151,14 +155,44 @@ function methods:createModel(mesh: any, meshOptions: any?): any
 	if mesh.faces and not mesh.vertexCount then -- indexed {vertices, faces} from a parser
 		mesh = require("./mesh").fromIndexed(mesh, meshOptions)
 	end
-	const size = mesh.vertexCount * MODEL_STRIDE
+	const count: number = mesh.vertexCount
+	const size = count * MODEL_STRIDE
+	-- the vertex buffer: the 32 bytes of the mesh, then 8 bytes of bone numbers and weights (zero for a model without bones)
+	const data = buffer.create(size)
+	const source: buffer = mesh.vertices
+	const skin: buffer? = mesh.skin
+	for i = 0, count - 1 do
+		buffer.copy(data, i * MODEL_STRIDE, source, i * SOURCE_STRIDE, SOURCE_STRIDE)
+		if skin ~= nil then
+			buffer.copy(data, i * MODEL_STRIDE + SOURCE_STRIDE, skin, i * 8, 8)
+		end
+	end
+	local skeleton: any = nil
+	if mesh.bones ~= nil then
+		skeleton = skeletonLib.new(mesh.bones)
+	end
+	const lods = mesh.lods or { { first = 0, count = count } }
+	for _, r in lods do
+		if r.first < 0 or r.count < 0 or r.first + r.count > count then
+			error("createModel: a LOD range reaches outside the vertices of the mesh", 2)
+		end
+	end
 	const b = self:_makeBuffer(size, C.BUFFER_VERTEX, C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT)
-	b.mapped:write(0, mesh.vertices, 0, size)
+	b.mapped:write(0, data, 0, size)
 	const model = setmetatable({
-		renderer = self, buf = b, vertexCount = mesh.vertexCount, center = mesh.center, radius = mesh.radius,
+		renderer = self, buf = b, vertexCount = count, center = mesh.center, radius = mesh.radius,
+		lods = lods, lodCount = #lods, skeleton = skeleton,
 	}, Model)
 	self.models[model] = true
 	return model
+end
+
+-- A new Pose (every bone in its bind pose) for a model with bones, see skeleton.luau.
+function Model:newPose(): any
+	if self.skeleton == nil then
+		error("model:newPose(): this model has no bones (its mesh has no skinning data)", 2)
+	end
+	return skeletonLib.newPose(self.skeleton)
 end
 
 function Model:destroy()

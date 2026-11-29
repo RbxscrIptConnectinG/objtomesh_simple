@@ -709,8 +709,13 @@ const function analyze(rgba: buffer, count: number): Analysis
 	const palette: { number } = {}
 	const index: { [number]: number } = {}
 	local colors = 0
+	local last = -1
 	for i = 0, count - 1 do
 		const c = buffer.readu32(rgba, i * 4)
+		if c == last then
+			continue -- the same colour as the pixel before: nothing new to learn (layers are mostly runs of one colour)
+		end
+		last = c
 		const r = bit32.band(c, 255)
 		const g = bit32.band(bit32.rshift(c, 8), 255)
 		const b = bit32.band(bit32.rshift(c, 16), 255)
@@ -927,8 +932,33 @@ const function filterRows(raw: buffer, w: number, h: number, depth: number, tryF
 	const zeroRow = buffer.create(rowBytes)
 	const candidate = buffer.create(rowBytes)
 	const bestRow = buffer.create(rowBytes)
+	-- shortcuts that give exactly what the loop below would choose: an all-zero row (transparent / black layers) is stored as it is with filter 0; a row equal to the one above
+	-- (filter 2 turns it into zeros, the smallest possible score) uses filter 2. Both are compared four bytes at a time.
+	const words = rowBytes // 4
+	const function sameRows(aOff: number, bOff: number, other: buffer): boolean
+		for i = 0, words - 1 do
+			if buffer.readu32(raw, aOff + i * 4) ~= buffer.readu32(other, bOff + i * 4) then
+				return false
+			end
+		end
+		for i = words * 4, rowBytes - 1 do
+			if buffer.readu8(raw, aOff + i) ~= buffer.readu8(other, bOff + i) then
+				return false
+			end
+		end
+		return true
+	end
+	const hasFilter2 = table.find(tryFilters, 2) ~= nil
+	const first = tryFilters[1]
 	for y = 0, h - 1 do
 		const at = y * (rowBytes + 1)
+		if first == 0 and sameRows(y * rowBytes, 0, zeroRow) then
+			continue -- filter byte 0 and zeros: the buffer is zero already
+		end
+		if hasFilter2 and y > 0 and first == 0 and sameRows(y * rowBytes, (y - 1) * rowBytes, raw) then
+			buffer.writeu8(data, at, 2)
+			continue -- (the filtered row is zeros)
+		end
 		const prev = if y == 0 then zeroRow else raw
 		const poff = if y == 0 then 0 else (y - 1) * rowBytes
 		local bestFilter = 0

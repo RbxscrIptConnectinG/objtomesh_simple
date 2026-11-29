@@ -1,0 +1,6 @@
+{
+    "aliases": {
+        "assets": "./assets/toMesh",
+        "bin": "./libs/bin"
+    }
+}

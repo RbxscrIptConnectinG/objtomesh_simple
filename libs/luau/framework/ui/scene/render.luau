@@ -5,12 +5,14 @@
 	Drawing order: models without shaders share one depth buffer and occlude each other (transparent ones are drawn last, far to near).
 	Transparent models and models WITH shaders come after those, together far to near (by the middle of their geometry), so a transparent model in front of a model
 	with shaders blends over it. A model with shaders gets its own layer, which first receives the depth of the opaque models, so those hide it where they are in front.
+	While a screenshot is taken every model (and its highlight) is marked (renderer:markOwner), so it becomes a layer of its own in the BOB file (renderer/capture.luau).
 	Highlights are drawn after all models of the view (Renderer:drawHighlight: a fill over the model and a smooth round outline around it, in a layer of their own).
 	Models in front hide a highlight with depthMode "Occluded" (the fill and the outline), "AlwaysOnTop" highlights are over everything.
 	Lighting is per model and ignores non-uniform scaling of the normals (use a uniform size when it matters).
 	With a sun (scene.sun, see entities/sun.luau) the models are lit by it per pixel and shadowed (shadows.luau); without one the old lighting is used.
 	scene.environment (entities/environment.luau) sets the ambient light, the shadow quality and the ambient occlusion, which darkens the ambient light of the opaque
-	models (Renderer:drawOcclusion, drawn before the models).
+	models (Renderer:drawOcclusion, drawn before the models). It also sets the level of detail: environment.lodDistance (see environment.luau) picks LOD 0, 1, 2 ... of a model
+	by its distance from the camera (a model's own `lod` field overrides it); a model's `pose` moves its bones (renderer/skeleton.luau).
 ]]
 
 const Camera = require("./entities/camera")
@@ -43,9 +45,31 @@ type DrawItem = {
 	alpha: number,
 	depth: number, -- distance along the camera's look direction
 	effects: { any }?,
+	lod: number, -- level of detail, 0 = the best
+	pose: any?, -- the Pose of a skinned model
+	detail: { lod: number, pose: any? }, -- the same, as the argument of drawModel / drawHighlight
+	label: string, -- the layer name in a screenshot
+	key: number, -- identifies the model in a screenshot (renderer/capture.luau)
 }
 
 const module = {}
+
+-- The level of detail of a model: its own `lod`, else one level per `lodDistance` of distance between the camera and the middle of the model (the last level at most).
+const function pickLod(obj: Model.Model, sphere: Shadows.Sphere?, camPos: vector, lodDistance: number): number
+	const rendererModel: any = obj.model
+	const count: number = rendererModel.lodCount or 1
+	if count <= 1 then
+		return 0
+	end
+	if obj.lod ~= nil then
+		return math.clamp(math.floor(obj.lod), 0, count - 1)
+	end
+	if lodDistance <= 0 then
+		return 0
+	end
+	const center = if sphere ~= nil then sphere.center else obj.cframe.Position
+	return math.min(count - 1, math.floor(vector.magnitude(center - camPos) / lodDistance))
+end
 
 --[[
 	Draws `sc` (a World or a plain table { camera =, light =, objects = }) into the pixel rect (x, y, w, h) with renderer:drawModel / beginLayer.
@@ -62,16 +86,28 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 	const camCf = camera.cframe
 	const camPos, camLook = camCf.Position, camCf.LookVector
 	-- a sun replaces the light: it lights with ambient + shadows (shadows.luau); without one the old lighting stays
+	const env = Environment.from(sc.environment)
 	const sun = Sun.from(sc.sun) -- (a default sun when there is none; sunOn says whether it counts)
 	const sunOn = sc.sun ~= nil and sun.enabled
 	const lightDir = if sunOn then sun:direction() else light:worldDirection(camCf)
+
+	-- a screenshot is being taken: label every model (renderer:markOwner), so each one becomes a layer of its own in the BOB file
+	const capturing = renderer.capturing == true
+	const captureGroup = {}
+	const function own(item: DrawItem)
+		if capturing then
+			renderer:markOwner(item.label, captureGroup, item.key)
+		end
+	end
 
 	const plain: { DrawItem } = {}
 	const blended: { DrawItem } = {}
 	const layered: { DrawItem } = {}
 	const objects: { any } = sc.objects or {}
+	local keyCount = 0
 	for _, source in objects do
 		const obj = Model.from(source) -- a Model is used as it is; a plain table is read into a temporary one
+		keyCount += 1
 		if obj.visible and obj.model ~= nil then
 			const cf = obj.cframe
 			const objLight = cf:VectorToObjectSpace(lightDir)
@@ -80,6 +116,7 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 			const alpha = obj:getAlpha()
 			const worldMatrix = obj:getMatrix()
 			const sphere = Shadows.sphere(obj)
+			const lod = pickLod(obj, sphere, camPos, env.lodDistance)
 			const item: DrawItem = {
 				source = source,
 				model = obj,
@@ -92,6 +129,11 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 				alpha = alpha,
 				depth = vector.dot((if sphere ~= nil then sphere.center else cf.Position) - camPos, camLook), -- the middle of the geometry, not the model's origin
 				effects = nil,
+				lod = lod,
+				pose = obj.pose,
+				detail = { lod = lod, pose = obj.pose },
+				label = if obj.name ~= nil and obj.name ~= "" then `Model "{obj.name}"` else `Model {keyCount}`,
+				key = keyCount,
 			}
 			if obj.shaders ~= nil then
 				const list = renderer:effectsFor(obj.shaders)
@@ -120,16 +162,16 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 		if frame ~= nil then
 			-- ambient occlusion of the opaque models (before any model is drawn: it is an offscreen image the model shaders read)
 			local occlusion: any = nil
-			const settings = Environment.from(sc.environment):occlusion()
+			const settings = env:occlusion()
 			if settings ~= nil and #plain > 0 then
 				const models: { any } = {}
 				for _, item in plain do
-					table.insert(models, { model = item.model.model, mvp = item.mvp, doubleSided = item.model.doubleSided })
+					table.insert(models, { model = item.model.model, mvp = item.mvp, doubleSided = item.model.doubleSided, lod = item.lod, pose = item.pose })
 				end
 				occlusion = renderer:drawOcclusion(x, y, w, h, models, {
 					tanHalfY = math.tan(math.rad(camera.fov) / 2), far = camera.far,
 					radius = settings.radius, intensity = settings.intensity, power = settings.power, bias = settings.bias,
-					samples = settings.samples, blur = settings.blur,
+					samples = settings.samples, blur = settings.blur, resolution = settings.resolution,
 				})
 			end
 			const opaque: { [any]: boolean } = {}
@@ -150,12 +192,13 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 	-- clear: what is reset in the view before the model: "all" (depth + stencil: the first model), "none" (keep the depth, so models occlude each other).
 	-- pass: nil | "depth" (only the model's depth, see Renderer:drawModel)
 	const function draw(item: DrawItem, clear: string, pass: string?)
+		own(item) -- (does nothing inside a shader layer)
 		const obj = item.model
 		const texture = hooks.texture(obj.texture)
 		const interp = if obj.interpolation ~= nil then hooks.interpolation(obj.interpolation) else hooks.defaultInterpolation
 		renderer:drawModel(
 			obj.model, x, y, w, h, item.mvp, item.light, item.color, texture, obj.doubleSided,
-			interp, hooks.method(obj.transparencyMethod), nil, clear, hooks.material(item.source, item.camera), item.shadow, pass
+			interp, hooks.method(obj.transparencyMethod), nil, clear, hooks.material(item.source, item.camera), item.shadow, pass, item.detail
 		)
 		if pass == nil then
 			drawn += 1
@@ -182,6 +225,7 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 			draw(item, if first then "all" else "none", nil)
 			first = false
 		else
+			own(item)
 			renderer:beginLayer({ x, y, w, h }, item.effects, item.source) -- a fresh layer has a fresh depth buffer ...
 			local clean = true
 			for _, other in plain do -- ... that first receives the depth of the opaque models, so those hide the parts of this model that are behind them
@@ -206,16 +250,20 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 	for _, item in everything do
 		const highlight = hooks.highlight(item.model.highlight)
 		if highlight ~= nil then
+			own(item)
 			const occluders: { any } = {}
 			if not highlight.onTop then
 				for _, other in everything do
 					if other ~= item then
-						table.insert(occluders, { model = other.model.model, mvp = other.mvp, doubleSided = other.model.doubleSided })
+						table.insert(occluders, { model = other.model.model, mvp = other.mvp, doubleSided = other.model.doubleSided, lod = other.lod, pose = other.pose })
 					end
 				end
 			end
-			renderer:drawHighlight(item.model.model, x, y, w, h, item.mvp, highlight, item.model.doubleSided, occluders, item.source)
+			renderer:drawHighlight(item.model.model, x, y, w, h, item.mvp, highlight, item.model.doubleSided, occluders, item.source, item.detail)
 		end
+	end
+	if capturing then
+		renderer:markResume()
 	end
 	return drawn
 end

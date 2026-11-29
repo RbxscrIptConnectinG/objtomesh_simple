@@ -32,7 +32,7 @@ const DEFAULT_SIZE = rendererConfig.SHADOW_DEFAULT_SIZE
 -- The Renderer methods this file provides; init.luau installs them on the Renderer class.
 const methods: any = {}
 
-export type Caster = { model: any, matrix: { number }, alpha: number? } -- a renderer model + its object-space -> shadow-map clip-space matrix (16 numbers, column-major) + its opacity (default 1)
+export type Caster = { model: any, matrix: { number }, alpha: number?, lod: number?, pose: any? } -- a renderer model + its object-space -> shadow-map clip-space matrix (16 numbers, column-major) + its opacity (default 1) + its LOD (default 0) and pose (skinned models)
 
 const Context: any = {}
 Context.__index = Context
@@ -66,7 +66,7 @@ function methods:_createShadowObjects()
 	-- one region of SHADOW_DRAWS entries per frame in flight (the CPU writes the entries of the frame it records while the GPU reads the others)
 	self.shadowUbo = self:_makeBuffer(FRAMES * SHADOW_DRAWS * SHADOW_STRIDE, C.BUFFER_UNIFORM, C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT)
 	self.shadowScratch = buffer.create(SHADOW_BLOCK)
-	self.shadowPC = buffer.create(64)
+	self.shadowPC = buffer.create(80) -- vertex push constants: the matrix (64 bytes) + the skinned flag
 	self.shadowFPC = buffer.create(16) -- fragment push constants of translucent casters: opacity, number
 	self.shadowCtxs = {}
 	self.shadowCount, self.shadowFrame = 0, 0
@@ -112,19 +112,22 @@ function methods:_createShadowPipeline()
 	ffi.scope(function(a)
 		const entry = a:cstring("main")
 		self.shadowLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
-			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, pushConstantRangeCount = 2,
+			-- set 0: the bone palette of a skinned caster (skin.luau; shadow.vert says #define SKIN_SET 0)
+			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 1, pSetLayouts = vk.ptrArray({ self.skinDsl }, a), pushConstantRangeCount = 2,
 			pPushConstantRanges = vk.newArray("VkPushConstantRange", {
-				{ stageFlags = C.SHADER_VERTEX, offset = 0, size = 64 }, -- the matrix
-				{ stageFlags = C.SHADER_FRAGMENT, offset = 64, size = 16 }, -- opacity, number of the caster (translucent casters only)
+				{ stageFlags = C.SHADER_VERTEX, offset = 0, size = 68 }, -- the matrix, the skinned flag
+				{ stageFlags = C.SHADER_FRAGMENT, offset = 80, size = 16 }, -- opacity, number of the caster (translucent casters only)
 			}, a),
 		}, a))
 		const bindingDesc = vk.new("VkVertexInputBindingDescription", { binding = 0, stride = MODEL_STRIDE, inputRate = 0 }, a)
 		const attrDescs = vk.newArray("VkVertexInputAttributeDescription", {
 			{ location = 0, binding = 0, format = C.FORMAT_R32G32B32_SFLOAT, offset = 0 },
+			{ location = 3, binding = 0, format = C.FORMAT_R8G8B8A8_UINT, offset = 32 }, -- bone numbers and weights (shaders/skin.glsl)
+			{ location = 4, binding = 0, format = C.FORMAT_R8G8B8A8_UNORM, offset = 36 },
 		}, a)
 		const vertexInput = vk.new("VkPipelineVertexInputStateCreateInfo", {
 			sType = C.ST_PIPELINE_VERTEX_INPUT, vertexBindingDescriptionCount = 1, pVertexBindingDescriptions = bindingDesc,
-			vertexAttributeDescriptionCount = 1, pVertexAttributeDescriptions = attrDescs,
+			vertexAttributeDescriptionCount = 3, pVertexAttributeDescriptions = attrDescs,
 		}, a)
 		const assembly = vk.new("VkPipelineInputAssemblyStateCreateInfo", { sType = C.ST_PIPELINE_INPUT_ASSEMBLY, topology = 3 }, a)
 		const viewport = vk.new("VkPipelineViewportStateCreateInfo", { sType = C.ST_PIPELINE_VIEWPORT, viewportCount = 1, scissorCount = 1 }, a)
@@ -264,20 +267,24 @@ function methods:_recordShadowPass(cb: any, map: any, casters: { Caster })
 			L.vkCmdBindPipeline(cb, 0, pipeline)
 			bound = pipeline
 		end
+		const first, count, skinOffset = self:_detail(caster.model, caster.lod, caster.pose) -- the LOD's vertices, the palette of the pose
 		const m = caster.matrix
 		for i = 1, 16 do
 			buffer.writef32(pc, (i - 1) * 4, m[i])
 		end
-		L.vkCmdPushConstants(cb, self.shadowLayout, C.SHADER_VERTEX, 0, 64, pc)
+		buffer.writef32(pc, 64, if skinOffset ~= nil then 1 else 0)
+		L.vkCmdPushConstants(cb, self.shadowLayout, C.SHADER_VERTEX, 0, 68, pc)
 		if translucent then
 			buffer.writef32(fpc, 0, alpha)
 			buffer.writef32(fpc, 4, index)
-			L.vkCmdPushConstants(cb, self.shadowLayout, C.SHADER_FRAGMENT, 64, 16, fpc)
+			L.vkCmdPushConstants(cb, self.shadowLayout, C.SHADER_FRAGMENT, 80, 16, fpc)
 		end
+		self.skinOffArr:writeu32(0, skinOffset or self:_skinNullOffset())
+		L.vkCmdBindDescriptorSets(cb, 0, self.shadowLayout, 0, 1, self.skinSetArr, 1, self.skinOffArr)
 		self.bufArr:writeptr(0, caster.model.buf.buffer)
 		self.offArr:writeu64(0, 0)
 		L.vkCmdBindVertexBuffers(cb, 0, 1, self.bufArr, self.offArr)
-		L.vkCmdDraw(cb, caster.model.vertexCount, 1, 0, 0)
+		L.vkCmdDraw(cb, count or caster.model.vertexCount, 1, first or 0, 0)
 	end
 	L.vkCmdEndRenderPass(cb)
 end
