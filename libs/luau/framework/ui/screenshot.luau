@@ -18,7 +18,6 @@
 	  effort = "fast"      BOB compression: "fast" | "max" (smallest file, slow; see image/bob)
 	The files are written after the NEXT frame has been drawn (renderer/capture.luau explains how and what the picture looks like above the window's size: rectangles and models are
 	sharp, text, images and effect layers are enlarged textures). onDone(result): { ok = true, files, width, height, layers (count), seconds } or { ok = false, error }.
-	Untested.
 ]]
 
 const bob = require("@libs/luau/framework/image/bob")
@@ -60,7 +59,10 @@ const function save(result: any, options: any, base: string, wantBob: boolean, w
 		if bg ~= nil and bg[4] > 0 then -- the colour the window is cleared to, as the bottom layer
 			const count = result.width * result.height
 			const solid = buffer.create(count * 4)
-			const packed = math.floor(bg[1] * 255 + 0.5) + math.floor(bg[2] * 255 + 0.5) * 256 + math.floor(bg[3] * 255 + 0.5) * 65536 + math.floor(bg[4] * 255 + 0.5) * 16777216
+			const packed = math.floor(bg[1] * 255 + 0.5)
+				+ math.floor(bg[2] * 255 + 0.5) * 256
+				+ math.floor(bg[3] * 255 + 0.5) * 65536
+				+ math.floor(bg[4] * 255 + 0.5) * 16777216
 			buffer.writeu32(solid, 0, packed)
 			local filled = 1 -- pixels written: the filled part is copied onto the next part, doubling every time (a few native copies instead of one write per pixel)
 			while filled < count do
@@ -77,7 +79,9 @@ const function save(result: any, options: any, base: string, wantBob: boolean, w
 			error("screenshot: nothing was drawn, there are no layers to save", 0)
 		end
 		const file = bob.encode({
-			width = result.width, height = result.height, srgb = true,
+			width = result.width,
+			height = result.height,
+			srgb = true,
 			metadata = { software = "vkui", scale = tostring(result.scale), layers = tostring(#layers) },
 			layers = layers,
 		}, { effort = options.effort or "fast" })
@@ -96,7 +100,11 @@ function screenshot.take(renderer: any, options: any?, onDone: ((any) -> ())?)
 	end
 	const base: string = o.path or defaultPath()
 	renderer:requestCapture({
-		scale = o.scale, size = o.size, flat = wantPng, layers = wantBob, skipOverlays = o.skipOverlays == true,
+		scale = o.scale,
+		size = o.size,
+		flat = wantPng,
+		layers = wantBob,
+		skipOverlays = o.skipOverlays == true,
 		onDone = function(result: any)
 			local summary: any
 			if result.error ~= nil then
@@ -104,7 +112,14 @@ function screenshot.take(renderer: any, options: any?, onDone: ((any) -> ())?)
 			else
 				const ok, files = pcall(save, result, o, base, wantBob, wantPng)
 				summary = if ok
-					then { ok = true, files = files, width = result.width, height = result.height, layers = #result.layers, seconds = result.seconds }
+					then {
+						ok = true,
+						files = files,
+						width = result.width,
+						height = result.height,
+						layers = #result.layers,
+						seconds = result.seconds,
+					}
 					else { ok = false, error = tostring(files) }
 			end
 			if onDone ~= nil then

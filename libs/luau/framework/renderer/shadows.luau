@@ -18,7 +18,6 @@
 	Draws without `shadow` bind a null set (all zeros) and keep the old lighting.
 
 	The shadow passes are recorded in endFrame before every other pass (offscreen layers and the main pass), see _renderShadows.
-	Untested on real hardware.
 ]]
 
 const vk = require("./vk")
@@ -51,27 +50,68 @@ function methods:_createShadowObjects()
 	ffi.scope(function(a)
 		const both = C.SHADER_VERTEX + C.SHADER_FRAGMENT
 		const bindings = vk.newArray("VkDescriptorSetLayoutBinding", {
-			{ binding = 0, descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, descriptorCount = 1, stageFlags = both },
-			{ binding = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
-			{ binding = 2, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
-			{ binding = 3, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
-			{ binding = 4, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
+			{
+				binding = 0,
+				descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC,
+				descriptorCount = 1,
+				stageFlags = both,
+			},
+			{
+				binding = 1,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				descriptorCount = 1,
+				stageFlags = both,
+			},
+			{
+				binding = 2,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				descriptorCount = 1,
+				stageFlags = both,
+			},
+			{
+				binding = 3,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				descriptorCount = 1,
+				stageFlags = both,
+			},
+			{
+				binding = 4,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				descriptorCount = 1,
+				stageFlags = both,
+			},
 		}, a)
-		self.shadowDsl = self:_create("vkCreateDescriptorSetLayout", vk.new("VkDescriptorSetLayoutCreateInfo", {
-			sType = C.ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, bindingCount = 5, pBindings = bindings,
-		}, a))
+		self.shadowDsl = self:_create(
+			"vkCreateDescriptorSetLayout",
+			vk.new("VkDescriptorSetLayoutCreateInfo", {
+				sType = C.ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+				bindingCount = 5,
+				pBindings = bindings,
+			}, a)
+		)
 		const sets = MAX_CONTEXTS + 1 -- + the null set
 		const sizes = vk.newArray("VkDescriptorPoolSize", {
 			{ type = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, descriptorCount = sets },
 			{ type = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = sets * 4 },
 		}, a)
-		self.shadowPool = self:_create("vkCreateDescriptorPool", vk.new("VkDescriptorPoolCreateInfo", {
-			sType = C.ST_DESCRIPTOR_POOL_CREATE_INFO, flags = C.DESCRIPTOR_POOL_FREE_SET, maxSets = sets, poolSizeCount = 2, pPoolSizes = sizes,
-		}, a))
+		self.shadowPool = self:_create(
+			"vkCreateDescriptorPool",
+			vk.new("VkDescriptorPoolCreateInfo", {
+				sType = C.ST_DESCRIPTOR_POOL_CREATE_INFO,
+				flags = C.DESCRIPTOR_POOL_FREE_SET,
+				maxSets = sets,
+				poolSizeCount = 2,
+				pPoolSizes = sizes,
+			}, a)
+		)
 	end)
 
 	-- one region of SHADOW_DRAWS entries per frame in flight (the CPU writes the entries of the frame it records while the GPU reads the others)
-	self.shadowUbo = self:_makeBuffer(FRAMES * SHADOW_DRAWS * SHADOW_STRIDE, C.BUFFER_UNIFORM, C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT)
+	self.shadowUbo = self:_makeBuffer(
+		FRAMES * SHADOW_DRAWS * SHADOW_STRIDE,
+		C.BUFFER_UNIFORM,
+		C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT
+	)
 	self.shadowScratch = buffer.create(SHADOW_BLOCK)
 	self.shadowPC = buffer.create(80) -- vertex push constants: the matrix (64 bytes) + the skinned flag
 	self.shadowFPC = buffer.create(16) -- fragment push constants of translucent casters: opacity, number
@@ -87,28 +127,57 @@ end
 function methods:_makeShadowPass(): any
 	const pass = ffi.scope(function(a)
 		const attachment = vk.new("VkAttachmentDescription", {
-			format = self.shadowFormat, samples = 1, loadOp = 1, storeOp = 0, stencilLoadOp = 2, stencilStoreOp = 1,
-			initialLayout = C.LAYOUT_UNDEFINED, finalLayout = C.LAYOUT_SHADER_READ_ONLY,
+			format = self.shadowFormat,
+			samples = 1,
+			loadOp = 1,
+			storeOp = 0,
+			stencilLoadOp = 2,
+			stencilStoreOp = 1,
+			initialLayout = C.LAYOUT_UNDEFINED,
+			finalLayout = C.LAYOUT_SHADER_READ_ONLY,
 		}, a)
 		const depthRef = vk.new("VkAttachmentReference", { attachment = 0, layout = C.LAYOUT_DEPTH_ATTACHMENT }, a)
 		const subpass = vk.new("VkSubpassDescription", { pipelineBindPoint = 0, pDepthStencilAttachment = depthRef }, a)
 		const tests = C.STAGE_EARLY_FRAGMENT_TESTS + C.STAGE_LATE_FRAGMENT_TESTS
 		const deps = vk.newArray("VkSubpassDependency", {
 			-- before: the previous frame may still sample this map (or have written it): wait, then make it writable
-			{ srcSubpass = C.SUBPASS_EXTERNAL, dstSubpass = 0, srcStageMask = C.STAGE_FRAGMENT_SHADER + C.STAGE_LATE_FRAGMENT_TESTS, dstStageMask = tests,
-			  srcAccessMask = C.ACCESS_DEPTH_WRITE, dstAccessMask = C.ACCESS_DEPTH_WRITE },
+			{
+				srcSubpass = C.SUBPASS_EXTERNAL,
+				dstSubpass = 0,
+				srcStageMask = C.STAGE_FRAGMENT_SHADER + C.STAGE_LATE_FRAGMENT_TESTS,
+				dstStageMask = tests,
+				srcAccessMask = C.ACCESS_DEPTH_WRITE,
+				dstAccessMask = C.ACCESS_DEPTH_WRITE,
+			},
 			-- after: the fragment shaders of the later passes read the depth
-			{ srcSubpass = 0, dstSubpass = C.SUBPASS_EXTERNAL, srcStageMask = C.STAGE_LATE_FRAGMENT_TESTS, dstStageMask = C.STAGE_FRAGMENT_SHADER,
-			  srcAccessMask = C.ACCESS_DEPTH_WRITE, dstAccessMask = C.ACCESS_SHADER_READ },
+			{
+				srcSubpass = 0,
+				dstSubpass = C.SUBPASS_EXTERNAL,
+				srcStageMask = C.STAGE_LATE_FRAGMENT_TESTS,
+				dstStageMask = C.STAGE_FRAGMENT_SHADER,
+				srcAccessMask = C.ACCESS_DEPTH_WRITE,
+				dstAccessMask = C.ACCESS_SHADER_READ,
+			},
 		}, a)
-		const made = self:_create("vkCreateRenderPass", vk.new("VkRenderPassCreateInfo", {
-			sType = C.ST_RENDER_PASS_CREATE_INFO, attachmentCount = 1, pAttachments = attachment,
-			subpassCount = 1, pSubpasses = subpass, dependencyCount = 2, pDependencies = deps,
-		}, a))
+		const made = self:_create(
+			"vkCreateRenderPass",
+			vk.new("VkRenderPassCreateInfo", {
+				sType = C.ST_RENDER_PASS_CREATE_INFO,
+				attachmentCount = 1,
+				pAttachments = attachment,
+				subpassCount = 1,
+				pSubpasses = subpass,
+				dependencyCount = 2,
+				pDependencies = deps,
+			}, a)
+		)
 		return made
 	end)
 	self.shadowBegin = vk.new("VkRenderPassBeginInfo", {
-		sType = C.ST_RENDER_PASS_BEGIN_INFO, renderPass = pass, clearValueCount = 1, pClearValues = self.shadowClear,
+		sType = C.ST_RENDER_PASS_BEGIN_INFO,
+		renderPass = pass,
+		clearValueCount = 1,
+		pClearValues = self.shadowClear,
 	}, self.persist)
 	return pass
 end
@@ -118,52 +187,111 @@ end
 function methods:_createShadowPipeline()
 	ffi.scope(function(a)
 		const entry = a:cstring("main")
-		self.shadowLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
-			-- set 0: the bone palette of a skinned caster (skin.luau; shadow.vert says #define SKIN_SET 0)
-			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 1, pSetLayouts = vk.ptrArray({ self.skinDsl }, a), pushConstantRangeCount = 2,
-			pPushConstantRanges = vk.newArray("VkPushConstantRange", {
-				{ stageFlags = C.SHADER_VERTEX, offset = 0, size = 68 }, -- the matrix, the skinned flag
-				{ stageFlags = C.SHADER_FRAGMENT, offset = 80, size = 16 }, -- opacity, number of the caster (translucent casters only)
-			}, a),
-		}, a))
-		const bindingDesc = vk.new("VkVertexInputBindingDescription", { binding = 0, stride = MODEL_STRIDE, inputRate = 0 }, a)
+		self.shadowLayout = self:_create(
+			"vkCreatePipelineLayout",
+			vk.new("VkPipelineLayoutCreateInfo", {
+				-- set 0: the bone palette of a skinned caster (skin.luau; shadow.vert says #define SKIN_SET 0)
+				sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO,
+				setLayoutCount = 1,
+				pSetLayouts = vk.ptrArray({ self.skinDsl }, a),
+				pushConstantRangeCount = 2,
+				pPushConstantRanges = vk.newArray("VkPushConstantRange", {
+					{ stageFlags = C.SHADER_VERTEX, offset = 0, size = 68 }, -- the matrix, the skinned flag
+					{ stageFlags = C.SHADER_FRAGMENT, offset = 80, size = 16 }, -- opacity, number of the caster (translucent casters only)
+				}, a),
+			}, a)
+		)
+		const bindingDesc =
+			vk.new("VkVertexInputBindingDescription", { binding = 0, stride = MODEL_STRIDE, inputRate = 0 }, a)
 		const attrDescs = vk.newArray("VkVertexInputAttributeDescription", {
 			{ location = 0, binding = 0, format = C.FORMAT_R32G32B32_SFLOAT, offset = 0 },
 			{ location = 3, binding = 0, format = C.FORMAT_R8G8B8A8_UINT, offset = 32 }, -- bone numbers and weights (shaders/skin.glsl)
 			{ location = 4, binding = 0, format = C.FORMAT_R8G8B8A8_UNORM, offset = 36 },
 		}, a)
 		const vertexInput = vk.new("VkPipelineVertexInputStateCreateInfo", {
-			sType = C.ST_PIPELINE_VERTEX_INPUT, vertexBindingDescriptionCount = 1, pVertexBindingDescriptions = bindingDesc,
-			vertexAttributeDescriptionCount = 3, pVertexAttributeDescriptions = attrDescs,
+			sType = C.ST_PIPELINE_VERTEX_INPUT,
+			vertexBindingDescriptionCount = 1,
+			pVertexBindingDescriptions = bindingDesc,
+			vertexAttributeDescriptionCount = 3,
+			pVertexAttributeDescriptions = attrDescs,
 		}, a)
-		const assembly = vk.new("VkPipelineInputAssemblyStateCreateInfo", { sType = C.ST_PIPELINE_INPUT_ASSEMBLY, topology = 3 }, a)
-		const viewport = vk.new("VkPipelineViewportStateCreateInfo", { sType = C.ST_PIPELINE_VIEWPORT, viewportCount = 1, scissorCount = 1 }, a)
+		const assembly =
+			vk.new("VkPipelineInputAssemblyStateCreateInfo", { sType = C.ST_PIPELINE_INPUT_ASSEMBLY, topology = 3 }, a)
+		const viewport = vk.new(
+			"VkPipelineViewportStateCreateInfo",
+			{ sType = C.ST_PIPELINE_VIEWPORT, viewportCount = 1, scissorCount = 1 },
+			a
+		)
 		const raster = vk.new("VkPipelineRasterizationStateCreateInfo", {
-			sType = C.ST_PIPELINE_RASTERIZATION, polygonMode = 0, cullMode = 0, frontFace = 0, lineWidth = 1.0, -- both sides: single-sided planes cast too
-			depthBiasEnable = 1, depthBiasConstantFactor = 1.5, depthBiasSlopeFactor = 2.0,
+			sType = C.ST_PIPELINE_RASTERIZATION,
+			polygonMode = 0,
+			cullMode = 0,
+			frontFace = 0,
+			lineWidth = 1.0, -- both sides: single-sided planes cast too
+			depthBiasEnable = 1,
+			depthBiasConstantFactor = 1.5,
+			depthBiasSlopeFactor = 2.0,
 		}, a)
-		const ms = vk.new("VkPipelineMultisampleStateCreateInfo", { sType = C.ST_PIPELINE_MULTISAMPLE, rasterizationSamples = 1 }, a)
+		const ms = vk.new(
+			"VkPipelineMultisampleStateCreateInfo",
+			{ sType = C.ST_PIPELINE_MULTISAMPLE, rasterizationSamples = 1 },
+			a
+		)
 		const ds = vk.new("VkPipelineDepthStencilStateCreateInfo", {
-			sType = C.ST_PIPELINE_DEPTH_STENCIL, depthTestEnable = 1, depthWriteEnable = 1, depthCompareOp = 1, maxDepthBounds = 1.0,
+			sType = C.ST_PIPELINE_DEPTH_STENCIL,
+			depthTestEnable = 1,
+			depthWriteEnable = 1,
+			depthCompareOp = 1,
+			maxDepthBounds = 1.0,
 		}, a)
-		const cb = vk.new("VkPipelineColorBlendStateCreateInfo", { sType = C.ST_PIPELINE_COLOR_BLEND, attachmentCount = 0 }, a)
+		const cb =
+			vk.new("VkPipelineColorBlendStateCreateInfo", { sType = C.ST_PIPELINE_COLOR_BLEND, attachmentCount = 0 }, a)
 		const dyn = vk.new("VkPipelineDynamicStateCreateInfo", {
-			sType = C.ST_PIPELINE_DYNAMIC, dynamicStateCount = 2, pDynamicStates = vk.u32Array({ 0, 1 }, a),
+			sType = C.ST_PIPELINE_DYNAMIC,
+			dynamicStateCount = 2,
+			pDynamicStates = vk.u32Array({ 0, 1 }, a),
 		}, a)
 		const function build(withFragment: boolean): any
 			const list: { { [string]: any } } = {
-				{ sType = C.ST_PIPELINE_SHADER_STAGE, stage = C.SHADER_VERTEX, module = self.mods.shadowVert, pName = entry },
+				{
+					sType = C.ST_PIPELINE_SHADER_STAGE,
+					stage = C.SHADER_VERTEX,
+					module = self.mods.shadowVert,
+					pName = entry,
+				},
 			}
 			if withFragment then
-				table.insert(list, { sType = C.ST_PIPELINE_SHADER_STAGE, stage = C.SHADER_FRAGMENT, module = self.mods.shadowFrag, pName = entry })
+				table.insert(
+					list,
+					{
+						sType = C.ST_PIPELINE_SHADER_STAGE,
+						stage = C.SHADER_FRAGMENT,
+						module = self.mods.shadowFrag,
+						pName = entry,
+					}
+				)
 			end
 			const info = vk.new("VkGraphicsPipelineCreateInfo", {
-				sType = C.ST_GRAPHICS_PIPELINE_CREATE_INFO, stageCount = #list, pStages = vk.newArray("VkPipelineShaderStageCreateInfo", list, a), pVertexInputState = vertexInput,
-				pInputAssemblyState = assembly, pViewportState = viewport, pRasterizationState = raster, pMultisampleState = ms,
-				pDepthStencilState = ds, pColorBlendState = cb, pDynamicState = dyn, layout = self.shadowLayout, renderPass = self.shadowPass,
-				subpass = 0, basePipelineIndex = -1,
+				sType = C.ST_GRAPHICS_PIPELINE_CREATE_INFO,
+				stageCount = #list,
+				pStages = vk.newArray("VkPipelineShaderStageCreateInfo", list, a),
+				pVertexInputState = vertexInput,
+				pInputAssemblyState = assembly,
+				pViewportState = viewport,
+				pRasterizationState = raster,
+				pMultisampleState = ms,
+				pDepthStencilState = ds,
+				pColorBlendState = cb,
+				pDynamicState = dyn,
+				layout = self.shadowLayout,
+				renderPass = self.shadowPass,
+				subpass = 0,
+				basePipelineIndex = -1,
 			}, a)
-			vk.check(self.L.vkCreateGraphicsPipelines(self.dev, nil, 1, info, nil, self.out), "vkCreateGraphicsPipelines (shadow)")
+			vk.check(
+				self.L.vkCreateGraphicsPipelines(self.dev, nil, 1, info, nil, self.out),
+				"vkCreateGraphicsPipelines (shadow)"
+			)
 			return self.out:readptr(0)
 		end
 		self.shadowPipeline = build(false)
@@ -174,10 +302,19 @@ end
 -- The set draws without sun data bind: a zeroed entry (flags = 0) and the white texture as both maps. After the white texture exists.
 function methods:_initShadowNull()
 	ffi.scope(function(a)
-		vk.check(self.L.vkAllocateDescriptorSets(self.dev, vk.new("VkDescriptorSetAllocateInfo", {
-			sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO, descriptorPool = self.shadowPool, descriptorSetCount = 1,
-			pSetLayouts = vk.ptrArray({ self.shadowDsl }, a),
-		}, a), self.out), "vkAllocateDescriptorSets (shadow)")
+		vk.check(
+			self.L.vkAllocateDescriptorSets(
+				self.dev,
+				vk.new("VkDescriptorSetAllocateInfo", {
+					sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO,
+					descriptorPool = self.shadowPool,
+					descriptorSetCount = 1,
+					pSetLayouts = vk.ptrArray({ self.shadowDsl }, a),
+				}, a),
+				self.out
+			),
+			"vkAllocateDescriptorSets (shadow)"
+		)
 		self.shadowNullSet = self.out:readptr(0)
 	end)
 	self:_writeShadowSet(self.shadowNullSet, self.white.view, self.white.view, self.white.view, self.white.view)
@@ -190,17 +327,69 @@ end
 
 function methods:_writeShadowSet(set: any, dynView: any, bakedView: any, lightmapView: any, fillView: any)
 	ffi.scope(function(a)
-		const bufInfo = vk.new("VkDescriptorBufferInfo", { buffer = self.shadowUbo.buffer, offset = 0, range = SHADOW_BLOCK }, a)
-		const dynInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = dynView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a) -- the blurred maps: filtered
-		const bakedInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = bakedView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a)
-		const lightmapInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = lightmapView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a) -- filtered: it is a picture of light
-		const fillInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = fillView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a) -- the wide blur of the dynamic map
+		const bufInfo =
+			vk.new("VkDescriptorBufferInfo", { buffer = self.shadowUbo.buffer, offset = 0, range = SHADOW_BLOCK }, a)
+		const dynInfo = vk.new(
+			"VkDescriptorImageInfo",
+			{ sampler = self.sampler, imageView = dynView, imageLayout = C.LAYOUT_SHADER_READ_ONLY },
+			a
+		) -- the blurred maps: filtered
+		const bakedInfo = vk.new(
+			"VkDescriptorImageInfo",
+			{ sampler = self.sampler, imageView = bakedView, imageLayout = C.LAYOUT_SHADER_READ_ONLY },
+			a
+		)
+		const lightmapInfo = vk.new(
+			"VkDescriptorImageInfo",
+			{ sampler = self.sampler, imageView = lightmapView, imageLayout = C.LAYOUT_SHADER_READ_ONLY },
+			a
+		) -- filtered: it is a picture of light
+		const fillInfo = vk.new(
+			"VkDescriptorImageInfo",
+			{ sampler = self.sampler, imageView = fillView, imageLayout = C.LAYOUT_SHADER_READ_ONLY },
+			a
+		) -- the wide blur of the dynamic map
 		const writes = vk.newArray("VkWriteDescriptorSet", {
-			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 0, descriptorCount = 1, descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, pBufferInfo = bufInfo },
-			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 1, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = dynInfo },
-			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 2, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = bakedInfo },
-			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 3, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = lightmapInfo },
-			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 4, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = fillInfo },
+			{
+				sType = C.ST_WRITE_DESCRIPTOR_SET,
+				dstSet = set,
+				dstBinding = 0,
+				descriptorCount = 1,
+				descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC,
+				pBufferInfo = bufInfo,
+			},
+			{
+				sType = C.ST_WRITE_DESCRIPTOR_SET,
+				dstSet = set,
+				dstBinding = 1,
+				descriptorCount = 1,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				pImageInfo = dynInfo,
+			},
+			{
+				sType = C.ST_WRITE_DESCRIPTOR_SET,
+				dstSet = set,
+				dstBinding = 2,
+				descriptorCount = 1,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				pImageInfo = bakedInfo,
+			},
+			{
+				sType = C.ST_WRITE_DESCRIPTOR_SET,
+				dstSet = set,
+				dstBinding = 3,
+				descriptorCount = 1,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				pImageInfo = lightmapInfo,
+			},
+			{
+				sType = C.ST_WRITE_DESCRIPTOR_SET,
+				dstSet = set,
+				dstBinding = 4,
+				descriptorCount = 1,
+				descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+				pImageInfo = fillInfo,
+			},
 		}, a)
 		self.L.vkUpdateDescriptorSets(self.dev, 5, writes, 0, nil)
 	end)
@@ -246,10 +435,18 @@ function methods:_makeBlurTarget(size: number): any
 	const image = self:_makeImage(size, size, format, C.IMAGE_COLOR_ATTACHMENT + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
 	const view = self:_makeView(image.image, format, C.ASPECT_COLOR)
 	const fb = ffi.scope(function(a)
-		return self:_create("vkCreateFramebuffer", vk.new("VkFramebufferCreateInfo", {
-			sType = C.ST_FRAMEBUFFER_CREATE_INFO, renderPass = self.shadowBlurPass, attachmentCount = 1,
-			pAttachments = vk.ptrArray({ view }, a), width = size, height = size, layers = 1,
-		}, a))
+		return self:_create(
+			"vkCreateFramebuffer",
+			vk.new("VkFramebufferCreateInfo", {
+				sType = C.ST_FRAMEBUFFER_CREATE_INFO,
+				renderPass = self.shadowBlurPass,
+				attachmentCount = 1,
+				pAttachments = vk.ptrArray({ view }, a),
+				width = size,
+				height = size,
+				layers = 1,
+			}, a)
+		)
 	end)
 	return { image = image, view = view, fb = fb }
 end
@@ -287,19 +484,37 @@ function methods:_makeShadowMap(size: number, withFill: boolean): any
 		error("renderer: no depth format that can be sampled - shadows are not available on this device", 3)
 	end
 	self:_shadowBlurObjects()
-	const image = self:_makeImage(size, size, self.shadowFormat, C.IMAGE_DEPTH_ATTACHMENT + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
+	const image =
+		self:_makeImage(size, size, self.shadowFormat, C.IMAGE_DEPTH_ATTACHMENT + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
 	const view = self:_makeView(image.image, self.shadowFormat, C.ASPECT_DEPTH)
 	const fb = ffi.scope(function(a)
-		return self:_create("vkCreateFramebuffer", vk.new("VkFramebufferCreateInfo", {
-			sType = C.ST_FRAMEBUFFER_CREATE_INFO, renderPass = self.shadowPass, attachmentCount = 1,
-			pAttachments = vk.ptrArray({ view }, a), width = size, height = size, layers = 1,
-		}, a))
+		return self:_create(
+			"vkCreateFramebuffer",
+			vk.new("VkFramebufferCreateInfo", {
+				sType = C.ST_FRAMEBUFFER_CREATE_INFO,
+				renderPass = self.shadowPass,
+				attachmentCount = 1,
+				pAttachments = vk.ptrArray({ view }, a),
+				width = size,
+				height = size,
+				layers = 1,
+			}, a)
+		)
 	end)
 	const a = self:_makeBlurTarget(size)
 	const b = self:_makeBlurTarget(size)
 	return {
-		size = size, image = image, view = view, fb = fb, a = a, b = b, narrow = {}, wide = if withFill then { self:_makeChainLevel(math.max(size // 2, 1)) } else {},
-		depthSet = self:_makeSet(view, self.samplerNearest), setA = self:_makeSet(a.view, self.sampler), setB = self:_makeSet(b.view, self.sampler),
+		size = size,
+		image = image,
+		view = view,
+		fb = fb,
+		a = a,
+		b = b,
+		narrow = {},
+		wide = if withFill then { self:_makeChainLevel(math.max(size // 2, 1)) } else {},
+		depthSet = self:_makeSet(view, self.samplerNearest),
+		setA = self:_makeSet(a.view, self.sampler),
+		setB = self:_makeSet(b.view, self.sampler),
 	}
 end
 
@@ -394,7 +609,17 @@ function methods:_kawaseShape(size: number, sigma: number): (number, number)
 end
 
 -- Draws one full screen triangle into `target` (size x size) with `pipeline`, reading set0. a, b, c, d = the first four push constants.
-function methods:_blurPass(cb: any, target: any, size: number, pipeline: any, set0: any, a: number, b: number, c: number, d: number)
+function methods:_blurPass(
+	cb: any,
+	target: any,
+	size: number,
+	pipeline: any,
+	set0: any,
+	a: number,
+	b: number,
+	c: number,
+	d: number
+)
 	const L = self.L
 	const begin = self.shadowBlurBegin
 	const pc = self.shadowBlurPC :: buffer
@@ -463,7 +688,13 @@ end
 function methods:_renderShadows(cb: any)
 	for _, ctx in self.shadowCtxs do
 		if ctx.frameId == self.shadowFrame and #ctx.casters > 0 then
-			self:_recordShadowPass(cb, ctx.dyn, ctx.casters, self:_shadowSigma(ctx.params.softness), self:_shadowSigma(ctx.params.fillRadius) * (if ctx.params.fill > 0 then 1 else 0))
+			self:_recordShadowPass(
+				cb,
+				ctx.dyn,
+				ctx.casters,
+				self:_shadowSigma(ctx.params.softness),
+				self:_shadowSigma(ctx.params.fillRadius) * (if ctx.params.fill > 0 then 1 else 0)
+			)
 		end
 	end
 end
@@ -474,7 +705,9 @@ function methods:_shadowEntry(shadow: any): number?
 	if self.shadowCount >= SHADOW_DRAWS - 1 then
 		if not self.shadowWarned then
 			self.shadowWarned = true
-			warn(`vkui: more than {SHADOW_DRAWS - 1} lit draws in one frame - the rest is drawn without the sun (SHADOW_DRAWS in configs/renderer.luau)`)
+			warn(
+				`vkui: more than {SHADOW_DRAWS - 1} lit draws in one frame - the rest is drawn without the sun (SHADOW_DRAWS in configs/renderer.luau)`
+			)
 		end
 		return nil
 	end
@@ -565,15 +798,40 @@ function methods:createShadowContext(options: { size: number? }?): any
 	end
 	const size = self:_clampShadowSize(if options ~= nil then options.size else nil)
 	const ctx = setmetatable({
-		renderer = self, casters = {}, frameId = -1,
-		params = { occlusionDirect = 0, sun = { 1, 1, 1 }, strength = 1, ambient = { 0.3, 0.3, 0.3 }, bias = 0.002, bakedBias = 0.002, slope = 0, bakedSlope = 0, softness = 1.5, bakedSoftness = 2, fill = 0, fillRadius = 6, tint = 0 },
+		renderer = self,
+		casters = {},
+		frameId = -1,
+		params = {
+			occlusionDirect = 0,
+			sun = { 1, 1, 1 },
+			strength = 1,
+			ambient = { 0.3, 0.3, 0.3 },
+			bias = 0.002,
+			bakedBias = 0.002,
+			slope = 0,
+			bakedSlope = 0,
+			softness = 1.5,
+			bakedSoftness = 2,
+			fill = 0,
+			fillRadius = 6,
+			tint = 0,
+		},
 	}, Context)
 	ctx.dyn = self:_makeShadowMap(size, true)
 	ffi.scope(function(a)
-		vk.check(self.L.vkAllocateDescriptorSets(self.dev, vk.new("VkDescriptorSetAllocateInfo", {
-			sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO, descriptorPool = self.shadowPool, descriptorSetCount = 1,
-			pSetLayouts = vk.ptrArray({ self.shadowDsl }, a),
-		}, a), self.out), "vkAllocateDescriptorSets (shadow context)")
+		vk.check(
+			self.L.vkAllocateDescriptorSets(
+				self.dev,
+				vk.new("VkDescriptorSetAllocateInfo", {
+					sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO,
+					descriptorPool = self.shadowPool,
+					descriptorSetCount = 1,
+					pSetLayouts = vk.ptrArray({ self.shadowDsl }, a),
+				}, a),
+				self.out
+			),
+			"vkAllocateDescriptorSets (shadow context)"
+		)
 		ctx.set = self.out:readptr(0)
 	end)
 	ctx:_writeSet()
@@ -583,7 +841,13 @@ end
 
 function Context:_writeSet()
 	const r = self.renderer
-	r:_writeShadowSet(self.set, self.dyn.a.view, if self.baked ~= nil then self.baked.a.view else r.white.view, if self.lightmap ~= nil then self.lightmap.view else r.white.view, self.dyn.wide[1].target.view)
+	r:_writeShadowSet(
+		self.set,
+		self.dyn.a.view,
+		if self.baked ~= nil then self.baked.a.view else r.white.view,
+		if self.lightmap ~= nil then self.lightmap.view else r.white.view,
+		self.dyn.wide[1].target.view
+	)
 end
 
 --[[

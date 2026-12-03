@@ -25,7 +25,7 @@
 	  ImGui      version, library, textures, UI scale and style; Dear ImGui's own metrics and demo windows.
 	While the cursor is over an ImGui window the app's own widgets do not get the mouse (and while a text field of ImGui is active, not the keyboard).
 
-	Untested. Needs the vkui_imgui library (ui/imgui/wrapper/vkui_imgui.cpp, build tutorial: ui/imgui/BUILD.md). The overlay shares the renderer's per-frame
+	Needs the vkui_imgui library (ui/imgui/wrapper/vkui_imgui.cpp, build tutorial: ui/imgui/BUILD.md). The overlay shares the renderer's per-frame
 	vertex budget (Options.maxVertices, default 65536): if the ImGui demo window gets cut off, raise it (Renderer panel: "vertices dropped").
 ]]
 
@@ -44,7 +44,9 @@ local lastCollected: number? = nil
 const debugOverlay = {}
 
 export type Options = {
-	library: string?, fontPath: string?, fontSize: number?,
+	library: string?,
+	fontPath: string?,
+	fontSize: number?,
 	iniFile: (string | boolean)?, -- keep ImGui window positions in this file (true = "imgui.ini"); default: not saved
 	scale: number?, -- UI scale (default 1)
 	key: number?, -- GLFW key code that toggles the overlay (default F3 = 292)
@@ -55,16 +57,33 @@ const Debug = {}
 Debug.__index = Debug
 
 type DebugData = {
-	gui: any, window: any, renderer: any, ctx: any,
-	visible: boolean, frameTimes: { number }, events: { string },
+	gui: any,
+	window: any,
+	renderer: any,
+	ctx: any,
+	visible: boolean,
+	frameTimes: { number },
+	events: { string },
 	panels: { { title: string, body: (any) -> (), opts: any } },
-	selected: any, patches: boolean, highlightHover: boolean, nodeBudget: number, uiScale: number, styleIndex: number,
-	disconnect: { () -> () }, removeOverlay: (() -> ())?, lastMessage: string, shotStatus: any, bake: bakepanel.Panel,
+	selected: any,
+	patches: boolean,
+	highlightHover: boolean,
+	nodeBudget: number,
+	uiScale: number,
+	styleIndex: number,
+	disconnect: { () -> () },
+	removeOverlay: (() -> ())?,
+	lastMessage: string,
+	shotStatus: any,
+	bake: bakepanel.Panel,
 }
 export type Debug = typeof(setmetatable({} :: DebugData, Debug))
 
 const COMPOSITE_NAMES: { { bit: number, name: string } } = {
-	{ bit = 1, name = "opaque" }, { bit = 2, name = "pre-multiplied" }, { bit = 4, name = "post-multiplied" }, { bit = 8, name = "inherit" },
+	{ bit = 1, name = "opaque" },
+	{ bit = 2, name = "pre-multiplied" },
+	{ bit = 4, name = "post-multiplied" },
+	{ bit = 8, name = "inherit" },
 }
 
 const function compositeNames(mask: number): string
@@ -139,7 +158,12 @@ const function rendererPanel(self: Debug, ui: any)
 			ui:kv("composite alpha used", compositeNames(info.compositeAlpha or 0))
 			ui:kv("transparent requested", tostring(info.transparent))
 			ui:kv("transparent active", tostring(info.transparentActive))
-			ui:kv("clear colour", `{fmt(info.clearColor[1])}, {fmt(info.clearColor[2])}, {fmt(info.clearColor[3])}, {fmt(info.clearColor[4])}`)
+			ui:kv(
+				"clear colour",
+				`{fmt(info.clearColor[1])}, {fmt(info.clearColor[2])}, {fmt(info.clearColor[3])}, {fmt(
+					info.clearColor[4]
+				)}`
+			)
 			ui:kv("vertices this frame", `{info.vertices} / {info.maxVertices}`)
 			ui:kv("vertices dropped (total)", fmt(info.droppedVertices))
 			ui:kv("draw commands", fmt(info.commands))
@@ -218,7 +242,8 @@ const function widgetsPanel(self: Debug, ui: any)
 		end
 		budget -= 1
 		const kids: { any } = w.children or {}
-		const flags = (if #kids == 0 then imgui.TreeFlags.Leaf else 0) + (if self.selected == w then imgui.TreeFlags.Selected else 0)
+		const flags = (if #kids == 0 then imgui.TreeFlags.Leaf else 0)
+			+ (if self.selected == w then imgui.TreeFlags.Selected else 0)
 			+ (if depth < 2 then imgui.TreeFlags.DefaultOpen else 0)
 		ui:pushId(tostring(index) .. ":" .. depth)
 		const clicked = ui:tree(describe(w) .. (if w.visible == false then " (hidden)" else ""), function()
@@ -252,7 +277,10 @@ const function widgetsPanel(self: Debug, ui: any)
 			ui:kv("parent", if w.parent then describe(w.parent) else "-")
 			ui:kv("effects", effectNames(w))
 			ui:kv("shaders", if w.shaders then "yes" else "-")
-			ui:kv("hovered / pressed / focus", `{tostring(self.gui.hovered == w)} / {tostring(self.gui.pressed == w)} / {tostring(self.gui.focus == w)}`)
+			ui:kv(
+				"hovered / pressed / focus",
+				`{tostring(self.gui.hovered == w)} / {tostring(self.gui.pressed == w)} / {tostring(self.gui.focus == w)}`
+			)
 			if type(w.text) == "string" then
 				ui:kv("text", string.sub(w.text, 1, 60))
 			end
@@ -317,13 +345,16 @@ end
 const STYLE_NAMES = { "dark", "light", "classic" }
 
 -- sizes offered by the Screenshot panel (mode 1 = window size * a scale, the last = a box typed in; the others are boxes the window is fitted into)
-const SHOT_MODES = { "Window size x scale", "1920 x 1080", "2560 x 1440", "3840 x 2160 (4K)", "7680 x 4320 (8K)", "Custom box" }
+const SHOT_MODES =
+	{ "Window size x scale", "1920 x 1080", "2560 x 1440", "3840 x 2160 (4K)", "7680 x 4320 (8K)", "Custom box" }
 const SHOT_BOXES: { { number }? } = { nil, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 }, { 7680, 4320 } }
 
 const function screenshotPanel(self: Debug, ui: any)
 	const info = self.renderer:getDebugInfo()
 	const W, H = info.width, info.height
-	ui:textWrapped("Draws the next frame again at the size you pick and saves it: a flat PNG and / or a BOB file with one layer per widget (the debug panel is a layer too).")
+	ui:textWrapped(
+		"Draws the next frame again at the size you pick and saves it: a flat PNG and / or a BOB file with one layer per widget (the debug panel is a layer too)."
+	)
 	const mode = ui:combo("Size", "shotMode", SHOT_MODES, 1)
 	local box: { number }? = nil
 	local s = 1.0
@@ -343,7 +374,10 @@ const function screenshotPanel(self: Debug, ui: any)
 		ui:text("a big one: reading it back and saving it takes a while", ORANGE)
 	end
 	if s > 1 then
-		ui:text("above the window's size: rectangles and 3D models stay sharp, text, images and effect layers are enlarged", GRAY)
+		ui:text(
+			"above the window's size: rectangles and 3D models stay sharp, text, images and effect layers are enlarged",
+			GRAY
+		)
 	end
 	const wantBob = ui:checkbox("Layered file (.bob)", "shotBob", true)
 	const wantPng = ui:checkbox("Flat picture (.png)", "shotPng", true)
@@ -357,8 +391,13 @@ const function screenshotPanel(self: Debug, ui: any)
 			self.shotStatus = { pending = true }
 			const path = `{if folder == "" then "." else folder}/vkui-{os.date("%Y%m%d-%H%M%S")}`
 			screenshot.take(self.renderer, {
-				scale = if box == nil then s else nil, size = box, bob = wantBob, png = wantPng, skipOverlays = skip,
-				effort = if small then "max" else "fast", path = path,
+				scale = if box == nil then s else nil,
+				size = box,
+				bob = wantBob,
+				png = wantPng,
+				skipOverlays = skip,
+				effort = if small then "max" else "fast",
+				path = path,
 			}, function(result: any)
 				self.shotStatus = result
 			end)
@@ -369,7 +408,12 @@ const function screenshotPanel(self: Debug, ui: any)
 		if status.pending then
 			ui:text("waiting for the next frame ...", GRAY)
 		elseif status.ok then
-			ui:textWrapped(`saved {table.concat(status.files, ", ")}  ({status.width} x {status.height}, {status.layers} layers, {string.format("%.1f", status.seconds)} s)`)
+			ui:textWrapped(
+				`saved {table.concat(status.files, ", ")}  ({status.width} x {status.height}, {status.layers} layers, {string.format(
+					"%.1f",
+					status.seconds
+				)} s)`
+			)
 		else
 			ui:text(tostring(status.error), RED)
 		end
@@ -415,7 +459,12 @@ const PANELS = {
 	{ key = "bake", title = "vkui: Bake", open = false, x = 460, y = 60, w = 470, h = 700 },
 }
 const BODIES: { [string]: (Debug, any) -> () } = {
-	renderer = rendererPanel, widgets = widgetsPanel, performance = performancePanel, input = inputPanel, imgui = imguiPanel, screenshot = screenshotPanel,
+	renderer = rendererPanel,
+	widgets = widgetsPanel,
+	performance = performancePanel,
+	input = inputPanel,
+	imgui = imguiPanel,
+	screenshot = screenshotPanel,
 	bake = function(self: Debug, ui: any)
 		bakepanel.draw(self.bake, ui, self.renderer, self.gui)
 	end,
@@ -462,11 +511,36 @@ end
 
 function debugOverlay.attach(gui: any, window: any, renderer: any, options: Options?): Debug
 	const o: Options = options or {}
-	const ctx = imgui.new(renderer, window, { library = o.library, fontPath = o.fontPath, fontSize = o.fontSize, iniFile = o.iniFile, scale = o.scale })
-	const self = (setmetatable({
-		gui = gui, window = window, renderer = renderer, ctx = ctx, visible = o.visible == true, frameTimes = {}, events = {}, panels = {},
-		patches = false, highlightHover = true, nodeBudget = 300, disconnect = {}, lastMessage = "", shotStatus = nil, selected = nil, bake = bakepanel.new(), uiScale = o.scale or 1, styleIndex = 1,
-	} :: any, Debug) :: any) :: Debug
+	const ctx = imgui.new(
+		renderer,
+		window,
+		{ library = o.library, fontPath = o.fontPath, fontSize = o.fontSize, iniFile = o.iniFile, scale = o.scale }
+	)
+	const self = (
+		setmetatable(
+			{
+				gui = gui,
+				window = window,
+				renderer = renderer,
+				ctx = ctx,
+				visible = o.visible == true,
+				frameTimes = {},
+				events = {},
+				panels = {},
+				patches = false,
+				highlightHover = true,
+				nodeBudget = 300,
+				disconnect = {},
+				lastMessage = "",
+				shotStatus = nil,
+				selected = nil,
+				bake = bakepanel.new(),
+				uiScale = o.scale or 1,
+				styleIndex = 1,
+			} :: any,
+			Debug
+		) :: any
+	) :: Debug
 
 	ctx:connectInput(function()
 		return gui.mx, gui.my
@@ -494,22 +568,34 @@ function debugOverlay.attach(gui: any, window: any, renderer: any, options: Opti
 	end
 	-- the Bake panel's work (baking, unbaking, the slices of a running bake) creates / destroys GPU resources: it runs at the start of the frame, before anything is drawn,
 	-- never from the overlay (the frame's draw commands already point at the lightmap's models and texture then); it also goes on while the overlay is hidden
-	keep(self.disconnect, gui:onRender(function()
-		bakepanel.tick(self.bake)
-	end))
+	keep(
+		self.disconnect,
+		gui:onRender(function()
+			bakepanel.tick(self.bake)
+		end)
+	)
 	const hotkey = o.key or 292
-	keep(self.disconnect, window:connect("key", function(_, key, _scancode, action)
-		if key == hotkey and action == 1 then
-			self:toggle()
-		end
-		log(`key {key} {if action == 0 then "up" elseif action == 1 then "down" else "repeat"}`)
-	end))
-	keep(self.disconnect, window:connect("mouseButton", function(_, button, action)
-		log(`mouse {button} {if action == 0 then "up" else "down"}`)
-	end))
-	keep(self.disconnect, window:connect("scroll", function(_, dx, dy)
-		log(`scroll {fmt(dx)}, {fmt(dy)}`)
-	end))
+	keep(
+		self.disconnect,
+		window:connect("key", function(_, key, _scancode, action)
+			if key == hotkey and action == 1 then
+				self:toggle()
+			end
+			log(`key {key} {if action == 0 then "up" elseif action == 1 then "down" else "repeat"}`)
+		end)
+	)
+	keep(
+		self.disconnect,
+		window:connect("mouseButton", function(_, button, action)
+			log(`mouse {button} {if action == 0 then "up" else "down"}`)
+		end)
+	)
+	keep(
+		self.disconnect,
+		window:connect("scroll", function(_, dx, dy)
+			log(`scroll {fmt(dx)}, {fmt(dy)}`)
+		end)
+	)
 
 	self.removeOverlay = gui:addOverlay(function(r: any, dt: number)
 		table.insert(self.frameTimes, dt * 1000)
@@ -528,7 +614,13 @@ function debugOverlay.attach(gui: any, window: any, renderer: any, options: Opti
 			drawFrame(r, picked.ax, picked.ay, picked.aw, picked.ah, 2, { 1, 0.2, 1, 1 })
 		end
 		const hovered: any = gui.hovered
-		if self.highlightHover and hovered ~= nil and hovered ~= picked and hovered.aw ~= nil and not ctx.captureMouse then
+		if
+			self.highlightHover
+			and hovered ~= nil
+			and hovered ~= picked
+			and hovered.aw ~= nil
+			and not ctx.captureMouse
+		then
 			drawFrame(r, hovered.ax, hovered.ay, hovered.aw, hovered.ah, 1, { 0.2, 1, 1, 1 })
 		end
 		ctx:frame(dt, function(ui: any)

@@ -29,7 +29,6 @@
 
 	Windows only (DWM + the registry through zune.ffi); on other systems getTheme returns nil and apply returns false, "windowtheme: only supported on Windows".
 	Linux / macOS draw the frame themselves (the window manager); GLFW has no way to change it.
-	Untested on real systems (written from the DwmSetWindowAttribute / RegGetValueW documentation and the Zune 0.5.9 FFI source).
 ]]
 
 const ffi = zune.ffi
@@ -67,7 +66,10 @@ const function load(): { advapi: any, dwm: any, user32: any, gdi32: any }?
 	end
 	const okA, advapi = pcall(ffi.dlopen, "advapi32.dll", {
 		-- LONG RegGetValueW(HKEY, LPCWSTR subKey, LPCWSTR value, DWORD flags, LPDWORD type, PVOID data, LPDWORD size); HKEY as a 64-bit number
-		RegGetValueW = { returns = T.i32, args = { T.u64, T.pointer, T.pointer, T.u32, T.pointer, T.pointer, T.pointer } },
+		RegGetValueW = {
+			returns = T.i32,
+			args = { T.u64, T.pointer, T.pointer, T.u32, T.pointer, T.pointer, T.pointer },
+		},
 	})
 	const okD, dwm = pcall(ffi.dlopen, "dwmapi.dll", {
 		DwmSetWindowAttribute = { returns = T.i32, args = { T.pointer, T.u32, T.pointer, T.u32 } },
@@ -100,7 +102,9 @@ const function load(): { advapi: any, dwm: any, user32: any, gdi32: any }?
 	return libs
 end
 
-const function wide(str: string): any -- native NUL-terminated UTF-16 copy (ASCII is enough for registry names); free with ffi.free
+const function wide(
+	str: string
+): any -- native NUL-terminated UTF-16 copy (ASCII is enough for registry names); free with ffi.free
 	const b = buffer.create((#str + 1) * 2)
 	for i = 1, #str do
 		buffer.writeu16(b, (i - 1) * 2, (string.byte(str, i)))
@@ -119,7 +123,8 @@ const function readDword(subKey: string, value: string): number?
 	buffer.writeu32(size, 0, 4)
 	const dataPtr = ffi.dupe(data)
 	const sizePtr = ffi.dupe(size)
-	const status = l.advapi.RegGetValueW(HKEY_CURRENT_USER, k, v, RRF_RT_REG_DWORD, ffi.null, dataPtr, sizePtr) :: number
+	const status =
+		l.advapi.RegGetValueW(HKEY_CURRENT_USER, k, v, RRF_RT_REG_DWORD, ffi.null, dataPtr, sizePtr) :: number
 	const result: number? = if status == 0 then dataPtr:readu32(0) else nil
 	ffi.free(k)
 	ffi.free(v)
@@ -133,7 +138,8 @@ function windowtheme.getTheme(): Theme?
 		return nil
 	end
 	const apps = readDword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme")
-	const system = readDword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme")
+	const system =
+		readDword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme")
 	const accent = readDword("Software\\Microsoft\\Windows\\DWM", "AccentColor") -- 0xAABBGGRR
 	const prevalence = readDword("Software\\Microsoft\\Windows\\DWM", "ColorPrevalence")
 	const theme: Theme = {}
@@ -144,7 +150,11 @@ function windowtheme.getTheme(): Theme?
 		theme.systemDark = system == 0
 	end
 	if accent ~= nil then
-		theme.accent = { bit32.band(accent, 0xFF) / 255, bit32.band(bit32.rshift(accent, 8), 0xFF) / 255, bit32.band(bit32.rshift(accent, 16), 0xFF) / 255 }
+		theme.accent = {
+			bit32.band(accent, 0xFF) / 255,
+			bit32.band(bit32.rshift(accent, 8), 0xFF) / 255,
+			bit32.band(bit32.rshift(accent, 16), 0xFF) / 255,
+		}
 	end
 	if prevalence ~= nil then
 		theme.accentOnTitleBars = prevalence == 1
@@ -273,13 +283,17 @@ function windowtheme.apply(window: any, options: Options): (boolean, string?)
 	if options.corners ~= nil then
 		const preference = CORNERS[string.lower(options.corners)]
 		if preference == nil then
-			error(`windowtheme: corners must be "default", "square", "round" or "roundSmall" (got "{options.corners}")`, 0)
+			error(
+				`windowtheme: corners must be "default", "square", "round" or "roundSmall" (got "{options.corners}")`,
+				0
+			)
 		end
 		set("corners", DWMWA_WINDOW_CORNER_PREFERENCE, preference)
 	end
 	refreshFrame(hwnd)
 	if #failed > 0 then
-		return false, `windowtheme: Windows refused {table.concat(failed, ", ")} (needs Windows 10 20H1+ for dark, Windows 11 for the rest)`
+		return false,
+			`windowtheme: Windows refused {table.concat(failed, ", ")} (needs Windows 10 20H1+ for dark, Windows 11 for the rest)`
 	end
 	return true, nil
 end
@@ -339,7 +353,9 @@ function windowtheme.follow(window: any, options: Options): (number) -> ()
 			return ""
 		end
 		const accent = t.accent
-		return `{tostring(t.appsDark)}|{tostring(t.systemDark)}|{tostring(t.accentOnTitleBars)}|{if accent then colorref(accent) else 0}`
+		return `{tostring(t.appsDark)}|{tostring(t.systemDark)}|{tostring(t.accentOnTitleBars)}|{if accent
+			then colorref(accent)
+			else 0}`
 	end
 	local last = signature()
 	windowtheme.apply(window, options)

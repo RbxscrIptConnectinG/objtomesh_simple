@@ -10,8 +10,6 @@
 	Supported: the header ("#?RADIANCE" / "#?RGBE"), the format line "32-bit_rle_rgbe" (XYZE is refused), the usual resolution line "-Y h +X w" (and "+Y" / "-X" for flipped
 	files), run-length coded scanlines (the new format, 8 to 32767 pixels wide) and plain / old-style coded ones. The EXPOSURE lines are ignored.
 	Errors are thrown with a message (use pcall for files you do not control).
-
-	Untested at runtime; typechecked with luau-lsp.
 ]]
 
 const module = {}
@@ -83,7 +81,8 @@ function module.decode(data: string | buffer): Document
 		if pos + 4 > len then
 			error("hdr.decode: the pixel data ends early", 2)
 		end
-		const b0, b1, b2, b3 = buffer.readu8(b, pos), buffer.readu8(b, pos + 1), buffer.readu8(b, pos + 2), buffer.readu8(b, pos + 3)
+		const b0, b1, b2, b3 =
+			buffer.readu8(b, pos), buffer.readu8(b, pos + 1), buffer.readu8(b, pos + 2), buffer.readu8(b, pos + 3)
 		if width >= 8 and width < 32768 and b0 == 2 and b1 == 2 and b2 < 128 then
 			if b2 * 256 + b3 ~= width then
 				error("hdr.decode: a scanline has the wrong width", 2)
@@ -128,7 +127,11 @@ function module.decode(data: string | buffer): Document
 				if pos + 4 > len then
 					error("hdr.decode: the pixel data ends early", 2)
 				end
-				const r, g, bl, e = buffer.readu8(b, pos), buffer.readu8(b, pos + 1), buffer.readu8(b, pos + 2), buffer.readu8(b, pos + 3)
+				const r, g, bl, e =
+					buffer.readu8(b, pos),
+					buffer.readu8(b, pos + 1),
+					buffer.readu8(b, pos + 2),
+					buffer.readu8(b, pos + 3)
 				pos += 4
 				if r == 1 and g == 1 and bl == 1 and x > 0 then
 					const repeats = e * (2 ^ shift)

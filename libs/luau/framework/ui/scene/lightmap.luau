@@ -83,7 +83,6 @@
 	+ sky rays, no more per bounce) plus about maxPatches^2 / 4 visibility rays once; "Hybrid": that plus finalGather rays per luxel. Fewer rays / luxels for a preview. The job can be
 	stepped in small slices, so the program stays responsive.
 
-	Untested at runtime; typechecked with luau-lsp.
 ]]
 
 const Model = require("./entities/model")
@@ -202,7 +201,8 @@ export type Job = {
 	_slice: number,
 }
 
-type ChartGrid = { ox: number, oy: number, cw: number, chh: number, gw: number, gh: number, cells: { [number]: number } }
+type ChartGrid =
+	{ ox: number, oy: number, cw: number, chh: number, gw: number, gh: number, cells: { [number]: number } }
 
 type Config = {
 	method: string,
@@ -262,15 +262,56 @@ end
 -- options: every method is a set of defaults for the same parts (direct light, sky, indirect solver, encoding)
 --------------------------------------------------------------------------
 
-const COMMON_KEYS: { [string]: boolean } = { method = true, texelsPerUnit = true, maxSize = true, bias = true, maxChartAngle = true, smooth = true, shadowSmooth = true, shadows = true, shadowResolution = true, sunShadows = true, onProgress = true }
+const COMMON_KEYS: { [string]: boolean } = {
+	method = true,
+	texelsPerUnit = true,
+	maxSize = true,
+	bias = true,
+	maxChartAngle = true,
+	smooth = true,
+	shadowSmooth = true,
+	shadows = true,
+	shadowResolution = true,
+	sunShadows = true,
+	onProgress = true,
+}
 const METHOD_KEYS: { [string]: { [string]: boolean } } = {
 	Gather = { rays = true, bounces = true, sunSamples = true, sunAngle = true },
-	Source = { bounces = true, threshold = true, chop = true, extra = true, extrasky = true, softsun = true, maxPatches = true, interpolation = true },
-	Quake2 = {
-		bounces = true, chop = true, extra = true, lightScale = true, ambient = true, minLight = true, maxLight = true, overbright = true, skyRays = true,
-		maxPatches = true, interpolation = true, softsun = true, sunSamples = true,
+	Source = {
+		bounces = true,
+		threshold = true,
+		chop = true,
+		extra = true,
+		extrasky = true,
+		softsun = true,
+		maxPatches = true,
+		interpolation = true,
 	},
-	Hybrid = { bounces = true, threshold = true, chop = true, extra = true, extrasky = true, softsun = true, finalGather = true, maxPatches = true },
+	Quake2 = {
+		bounces = true,
+		chop = true,
+		extra = true,
+		lightScale = true,
+		ambient = true,
+		minLight = true,
+		maxLight = true,
+		overbright = true,
+		skyRays = true,
+		maxPatches = true,
+		interpolation = true,
+		softsun = true,
+		sunSamples = true,
+	},
+	Hybrid = {
+		bounces = true,
+		threshold = true,
+		chop = true,
+		extra = true,
+		extrasky = true,
+		softsun = true,
+		finalGather = true,
+		maxPatches = true,
+	},
 }
 
 -- the sub-sample offsets (in luxels, from the luxel's centre): Source / Hybrid use 2 x 2, Quake 2's -extra uses the centre and the four corners at 0.25
@@ -387,7 +428,24 @@ end
 -- unwrapping
 --------------------------------------------------------------------------
 
-type Chart = { tris: { number }, ox: number, oy: number, oz: number, ux: number, uy: number, uz: number, vx: number, vy: number, vz: number, minU: number, minV: number, w: number, h: number, px: number, py: number }
+type Chart = {
+	tris: { number },
+	ox: number,
+	oy: number,
+	oz: number,
+	ux: number,
+	uy: number,
+	uz: number,
+	vx: number,
+	vy: number,
+	vz: number,
+	minU: number,
+	minV: number,
+	w: number,
+	h: number,
+	px: number,
+	py: number,
+}
 
 -- Groups the triangles first .. first + count - 1 of the world buffer into charts and flattens them (the projection axes and the rectangle in world units). Returns the charts.
 const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: number): { Chart }
@@ -397,7 +455,12 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 	local unique = 0
 	for i = 0, count * 3 - 1 do
 		const o = (first * 3 + i) * VERTEX
-		const key = string.format("%d,%d,%d", math.floor(buffer.readf32(wbuf, o) * 1000 + 0.5), math.floor(buffer.readf32(wbuf, o + 4) * 1000 + 0.5), math.floor(buffer.readf32(wbuf, o + 8) * 1000 + 0.5))
+		const key = string.format(
+			"%d,%d,%d",
+			math.floor(buffer.readf32(wbuf, o) * 1000 + 0.5),
+			math.floor(buffer.readf32(wbuf, o + 4) * 1000 + 0.5),
+			math.floor(buffer.readf32(wbuf, o + 8) * 1000 + 0.5)
+		)
 		local id = weld[key]
 		if id == nil then
 			unique += 1
@@ -413,8 +476,14 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 	for t = 0, count - 1 do
 		const o = (first + t) * 3 * VERTEX
 		const ax, ay, az = buffer.readf32(wbuf, o), buffer.readf32(wbuf, o + 4), buffer.readf32(wbuf, o + 8)
-		const e1x, e1y, e1z = buffer.readf32(wbuf, o + VERTEX) - ax, buffer.readf32(wbuf, o + VERTEX + 4) - ay, buffer.readf32(wbuf, o + VERTEX + 8) - az
-		const e2x, e2y, e2z = buffer.readf32(wbuf, o + 2 * VERTEX) - ax, buffer.readf32(wbuf, o + 2 * VERTEX + 4) - ay, buffer.readf32(wbuf, o + 2 * VERTEX + 8) - az
+		const e1x, e1y, e1z =
+			buffer.readf32(wbuf, o + VERTEX) - ax,
+			buffer.readf32(wbuf, o + VERTEX + 4) - ay,
+			buffer.readf32(wbuf, o + VERTEX + 8) - az
+		const e2x, e2y, e2z =
+			buffer.readf32(wbuf, o + 2 * VERTEX) - ax,
+			buffer.readf32(wbuf, o + 2 * VERTEX + 4) - ay,
+			buffer.readf32(wbuf, o + 2 * VERTEX + 8) - az
 		const cx, cy, cz = e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x
 		const l = math.sqrt(cx * cx + cy * cy + cz * cz)
 		if l > 1e-12 then
@@ -471,7 +540,9 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 		end
 		const len = math.sqrt(ax * ax + ay * ay + az * az)
 		const n = if len > 1e-9 then vector.create(ax / len, ay / len, az / len) else vector.create(sx, sy, sz)
-		const ref = if math.abs(n.y) >= math.abs(n.x) and math.abs(n.y) >= math.abs(n.z) then vector.create(1, 0, 0) else vector.create(0, 1, 0)
+		const ref = if math.abs(n.y) >= math.abs(n.x) and math.abs(n.y) >= math.abs(n.z)
+			then vector.create(1, 0, 0)
+			else vector.create(0, 1, 0)
 		const u = vector.normalize(ref - n * vector.dot(ref, n))
 		const v = vector.cross(n, u)
 		-- rectangle of the chart in the plane (origin = world origin: only differences matter)
@@ -482,7 +553,8 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 		for _, t in tris do
 			for k = 0, 2 do
 				const o = ((first + t - 1) * 3 + k) * VERTEX
-				const p = vector.create(buffer.readf32(wbuf, o), buffer.readf32(wbuf, o + 4), buffer.readf32(wbuf, o + 8))
+				const p =
+					vector.create(buffer.readf32(wbuf, o), buffer.readf32(wbuf, o + 4), buffer.readf32(wbuf, o + 8))
 				const pu, pv = vector.dot(p, u), vector.dot(p, v)
 				minU = math.min(minU, pu)
 				maxU = math.max(maxU, pu)
@@ -491,8 +563,22 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 			end
 		end
 		table.insert(charts, {
-			tris = tris, ox = 0, oy = 0, oz = 0, ux = u.x, uy = u.y, uz = u.z, vx = v.x, vy = v.y, vz = v.z,
-			minU = minU, minV = minV, w = maxU - minU, h = maxV - minV, px = 0, py = 0,
+			tris = tris,
+			ox = 0,
+			oy = 0,
+			oz = 0,
+			ux = u.x,
+			uy = u.y,
+			uz = u.z,
+			vx = v.x,
+			vy = v.y,
+			vz = v.z,
+			minU = minU,
+			minV = minV,
+			w = maxU - minU,
+			h = maxV - minV,
+			px = 0,
+			py = 0,
 		})
 	end
 	return charts
@@ -570,7 +656,9 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 	-- "Map": the sun's shadows come from the baked shadow map, so there has to be one (made at the end of this bake unless shadows = false)
 	const mapShadows = cfg.sunShadows == "Map" and (o.shadows ~= false or Shadows.isBaked(sc))
 	if cfg.sunShadows == "Map" and not mapShadows then
-		warn("vkui lightmap: sunShadows = \"Map\" needs the shadow map but shadows = false and there is none yet: the shadows of the sun are baked into the lightmap instead")
+		warn(
+			'vkui lightmap: sunShadows = "Map" needs the shadow map but shadows = false and there is none yet: the shadows of the sun are baked into the lightmap instead'
+		)
 	end
 	if mapShadows then
 		cfg.shadowSmooth = 0
@@ -597,9 +685,16 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			if count > 0 and obj.castShadow then
 				const alpha = obj:getAlpha()
 				table.insert(items, {
-					source = source, obj = obj, first = totalTris, count = count,
+					source = source,
+					obj = obj,
+					first = totalTris,
+					count = count,
 					partake = obj.lightmap and m.skeleton == nil and alpha >= 0.999,
-					rho = { math.clamp(obj.color[1] or 0.8, 0, 1), math.clamp(obj.color[2] or 0.8, 0, 1), math.clamp(obj.color[3] or 0.8, 0, 1) },
+					rho = {
+						math.clamp(obj.color[1] or 0.8, 0, 1),
+						math.clamp(obj.color[2] or 0.8, 0, 1),
+						math.clamp(obj.color[3] or 0.8, 0, 1),
+					},
 				})
 				totalTris += count
 			end
@@ -624,7 +719,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		const cpu: buffer = m.cpu
 		const mat = obj:getMatrix()
 		const cf, s = obj.cframe, obj.size
-		const r00, r01, r02, r10, r11, r12, r20, r21, r22 = cf.r00, cf.r01, cf.r02, cf.r10, cf.r11, cf.r12, cf.r20, cf.r21, cf.r22
+		const r00, r01, r02, r10, r11, r12, r20, r21, r22 =
+			cf.r00, cf.r01, cf.r02, cf.r10, cf.r11, cf.r12, cf.r20, cf.r21, cf.r22
 		for t = 0, item.count - 1 do
 			ownerOf[item.first + t + 1] = index
 			for k = 0, 2 do
@@ -644,8 +740,12 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				hiy = math.max(hiy, wy)
 				hiz = math.max(hiz, wz)
 				-- the normal: the inverse transpose of scale * rotation (cframe rows r.. times 1 / size)
-				const mx, my, mz = buffer.readf32(cpu, src + 12) / s.x, buffer.readf32(cpu, src + 16) / s.y, buffer.readf32(cpu, src + 20) / s.z
-				const gx, gy, gz = r00 * mx + r01 * my + r02 * mz, r10 * mx + r11 * my + r12 * mz, r20 * mx + r21 * my + r22 * mz
+				const mx, my, mz =
+					buffer.readf32(cpu, src + 12) / s.x,
+					buffer.readf32(cpu, src + 16) / s.y,
+					buffer.readf32(cpu, src + 20) / s.z
+				const gx, gy, gz =
+					r00 * mx + r01 * my + r02 * mz, r10 * mx + r11 * my + r12 * mz, r20 * mx + r21 * my + r22 * mz
 				const gl = math.sqrt(gx * gx + gy * gy + gz * gz)
 				buffer.writef32(wbuf, dst + 12, if gl > 1e-12 then gx / gl else 0)
 				buffer.writef32(wbuf, dst + 16, if gl > 1e-12 then gy / gl else 0)
@@ -699,7 +799,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		density *= 0.85 -- too big for the atlas: fewer luxels per unit
 	end
 	if not fitted then
-		return false, `the charts do not fit in a {maxSize}x{maxSize} atlas even at {string.format("%.3f", density)} luxels per unit`
+		return false,
+			`the charts do not fit in a {maxSize}x{maxSize} atlas even at {string.format("%.3f", density)} luxels per unit`
 	end
 	-- 4. the atlas positions go into the world buffer (the rays read them at a hit) and into the uv buffers of the models
 	const chartOf: { [number]: number } = {} -- global triangle -> its chart (only for the smoothing, which must not blur across charts)
@@ -745,7 +846,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			const o3 = g * 3 * VERTEX
 			const u0, v0 = buffer.readf32(wbuf, o3 + 24) * size, buffer.readf32(wbuf, o3 + 28) * size
 			const u1, v1 = buffer.readf32(wbuf, o3 + VERTEX + 24) * size, buffer.readf32(wbuf, o3 + VERTEX + 28) * size
-			const u2, v2 = buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
+			const u2, v2 =
+				buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
 			if u0 < 0 then
 				continue -- (a triangle that was not charted: degenerate)
 			end
@@ -753,8 +855,10 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			if math.abs(det) < 1e-9 then
 				continue
 			end
-			const x0, x1 = math.max(math.floor(math.min(u0, u1, u2)), 0), math.min(math.ceil(math.max(u0, u1, u2)), size - 1)
-			const y0, y1 = math.max(math.floor(math.min(v0, v1, v2)), 0), math.min(math.ceil(math.max(v0, v1, v2)), size - 1)
+			const x0, x1 =
+				math.max(math.floor(math.min(u0, u1, u2)), 0), math.min(math.ceil(math.max(u0, u1, u2)), size - 1)
+			const y0, y1 =
+				math.max(math.floor(math.min(v0, v1, v2)), 0), math.min(math.ceil(math.max(v0, v1, v2)), size - 1)
 			for y = y0, y1 do
 				for x = x0, x1 do
 					const px, py = x + 0.5, y + 0.5
@@ -804,7 +908,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		const o3 = (g - 1) * 3 * VERTEX
 		const u0, v0 = buffer.readf32(wbuf, o3 + 24) * size, buffer.readf32(wbuf, o3 + 28) * size
 		const u1, v1 = buffer.readf32(wbuf, o3 + VERTEX + 24) * size, buffer.readf32(wbuf, o3 + VERTEX + 28) * size
-		const u2, v2 = buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
+		const u2, v2 =
+			buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
 		const det = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2)
 		local px, py = x + 0.5 + ox, y + 0.5 + oy
 		local l0 = ((v1 - v2) * (px - u2) + (u2 - u1) * (py - v2)) / det
@@ -840,8 +945,28 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			return -1
 		end
 		const w0 = 1 - hu - hv
-		const hx = math.clamp(math.floor((w0 * au + hu * buffer.readf32(wbuf, o3 + VERTEX + 24) + hv * buffer.readf32(wbuf, o3 + 2 * VERTEX + 24)) * size), 0, size - 1)
-		const hy = math.clamp(math.floor((w0 * buffer.readf32(wbuf, o3 + 28) + hu * buffer.readf32(wbuf, o3 + VERTEX + 28) + hv * buffer.readf32(wbuf, o3 + 2 * VERTEX + 28)) * size), 0, size - 1)
+		const hx = math.clamp(
+			math.floor(
+				(
+					w0 * au
+					+ hu * buffer.readf32(wbuf, o3 + VERTEX + 24)
+					+ hv * buffer.readf32(wbuf, o3 + 2 * VERTEX + 24)
+				) * size
+			),
+			0,
+			size - 1
+		)
+		const hy = math.clamp(
+			math.floor(
+				(
+					w0 * buffer.readf32(wbuf, o3 + 28)
+					+ hu * buffer.readf32(wbuf, o3 + VERTEX + 28)
+					+ hv * buffer.readf32(wbuf, o3 + 2 * VERTEX + 28)
+				) * size
+			),
+			0,
+			size - 1
+		)
 		local at = hy * size + hx
 		if buffer.readu32(triAt, at * 4) == 0 then
 			-- the centre of that texel is not on a surface: take a covered neighbour
@@ -875,7 +1000,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				end
 				const p, n, fn = luxel(x, y, g, 0, 0)
 				const start = p + fn * bias
-				local s = ((idx % 4194304) * 747796405 + (idx // 4194304) * 2891336453 + pass * 12345 + 2891336453) % 4294967296
+				local s = ((idx % 4194304) * 747796405 + (idx // 4194304) * 2891336453 + pass * 12345 + 2891336453)
+					% 4294967296
 				if s == 0 then
 					s = 1
 				end
@@ -903,8 +1029,22 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 									s = xorshift(s)
 									const a = turn + i * 2.399963
 									const r = math.sqrt((i + s * inv32) / perSub) * sunRadius
-									const d = vector.normalize(sunDir + sunT * (math.cos(a) * r) + sunB2 * (math.sin(a) * r))
-									const hit = Raycast.intersect(bvh, wbuf, origin.x, origin.y, origin.z, d.x, d.y, d.z, maxDistance, true, false, true)
+									const d =
+										vector.normalize(sunDir + sunT * (math.cos(a) * r) + sunB2 * (math.sin(a) * r))
+									const hit = Raycast.intersect(
+										bvh,
+										wbuf,
+										origin.x,
+										origin.y,
+										origin.z,
+										d.x,
+										d.y,
+										d.z,
+										maxDistance,
+										true,
+										false,
+										true
+									)
 									if hit == nil then
 										lit += 1
 									end
@@ -939,9 +1079,35 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 					local hu: number? = nil
 					local hv: number? = nil
 					if bounced then
-						hitT, tri, hu, hv = Raycast.intersect(bvh, wbuf, start.x, start.y, start.z, d.x, d.y, d.z, maxDistance, true, false, false)
+						hitT, tri, hu, hv = Raycast.intersect(
+							bvh,
+							wbuf,
+							start.x,
+							start.y,
+							start.z,
+							d.x,
+							d.y,
+							d.z,
+							maxDistance,
+							true,
+							false,
+							false
+						)
 					else
-						hitT, tri = Raycast.intersect(bvh, wbuf, start.x, start.y, start.z, d.x, d.y, d.z, maxDistance, true, false, true)
+						hitT, tri = Raycast.intersect(
+							bvh,
+							wbuf,
+							start.x,
+							start.y,
+							start.z,
+							d.x,
+							d.y,
+							d.z,
+							maxDistance,
+							true,
+							false,
+							true
+						)
 					end
 					if hitT == nil then
 						if useSkybox then
@@ -1126,9 +1292,29 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 							const fij = cc * aj / (pi * r2 + aj) -- the share of i's hemisphere that j fills
 							const fji = cc * ai / (pi * r2 + ai)
 							if fij + fji > 1e-6 then
-								const tx, ty, tz = pX[j] + nX[j] * bias2 - sx0, pY[j] + nY[j] * bias2 - sy0, pZ[j] + nZ[j] * bias2 - sz0
+								const tx, ty, tz =
+									pX[j] + nX[j] * bias2 - sx0,
+									pY[j] + nY[j] * bias2 - sy0,
+									pZ[j] + nZ[j] * bias2 - sz0
 								const dist = math.sqrt(tx * tx + ty * ty + tz * tz)
-								if dist > 1e-6 and Raycast.intersect(bvh, wbuf, sx0, sy0, sz0, tx / dist, ty / dist, tz / dist, dist, true, false, true) == nil then
+								if
+									dist > 1e-6
+									and Raycast.intersect(
+											bvh,
+											wbuf,
+											sx0,
+											sy0,
+											sz0,
+											tx / dist,
+											ty / dist,
+											tz / dist,
+											dist,
+											true,
+											false,
+											true
+										)
+										== nil
+								then
 									if pairCount >= cooCap then
 										const bigger = buffer.create(cooCap * 2 * 16)
 										buffer.copy(bigger, 0, coo, 0, pairCount * 16)
@@ -1219,7 +1405,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 										if cx >= 0 and cx < gw and cy >= 0 and cy < gh then
 											const id = cells[cy * gw + cx]
 											if id ~= nil then
-												const w = (if dxx == 0 then 1 - tx else tx) * (if dyy == 0 then 1 - ty else ty)
+												const w = (if dxx == 0 then 1 - tx else tx)
+													* (if dyy == 0 then 1 - ty else ty)
 												wsum += w
 												ar += w * (curR[id] - dR[id])
 												ag += w * (curG[id] - dG[id])
@@ -1274,7 +1461,20 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 						const phi = 6.283185307 * r1
 						const rr = math.sqrt(r2)
 						const d = t * (math.cos(phi) * rr) + b * (math.sin(phi) * rr) + n * math.sqrt(1 - r2)
-						const hitT, tri, hu, hv = Raycast.intersect(bvh, wbuf, start.x, start.y, start.z, d.x, d.y, d.z, maxDistance, true, false, false)
+						const hitT, tri, hu, hv = Raycast.intersect(
+							bvh,
+							wbuf,
+							start.x,
+							start.y,
+							start.z,
+							d.x,
+							d.y,
+							d.z,
+							maxDistance,
+							true,
+							false,
+							false
+						)
 						if hitT ~= nil and tri ~= nil and hu ~= nil and hv ~= nil then
 							const at = hitLuxel(tri, hu, hv)
 							const id = if at >= 0 then buffer.readu32(patchOf, at * 4) else 0
@@ -1317,8 +1517,16 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				buffer.writei8(nrm, idx * 4 + 2, math.floor(buffer.readf32(wbuf, at + 8) * 127 + 0.5))
 				buffer.writeu32(chartAt, idx * 4, chartOf[g - 1] or 0)
 				buffer.writef32(current, idx * 12, buffer.readf32(final, idx * 12) - buffer.readf32(direct, idx * 12))
-				buffer.writef32(current, idx * 12 + 4, buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4))
-				buffer.writef32(current, idx * 12 + 8, buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8))
+				buffer.writef32(
+					current,
+					idx * 12 + 4,
+					buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4)
+				)
+				buffer.writef32(
+					current,
+					idx * 12 + 8,
+					buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8)
+				)
 			end
 		end
 		const scratch = buffer.create(sizeSq * 12)
@@ -1332,7 +1540,10 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				for x = 0, size - 1 do
 					const idx = y * size + x
 					if buffer.readu32(triAt, idx * 4) ~= 0 then
-						const nx, ny, nz = buffer.readi8(nrm, idx * 4), buffer.readi8(nrm, idx * 4 + 1), buffer.readi8(nrm, idx * 4 + 2)
+						const nx, ny, nz =
+							buffer.readi8(nrm, idx * 4),
+							buffer.readi8(nrm, idx * 4 + 1),
+							buffer.readi8(nrm, idx * 4 + 2)
 						const chart = buffer.readu32(chartAt, idx * 4)
 						const here = if vertical then y else x
 						local wsum, ar, ag, ab = 0.0, 0.0, 0.0, 0.0
@@ -1341,7 +1552,11 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 							if c >= 0 and c < size then
 								const nb = idx + d * step
 								if buffer.readu32(triAt, nb * 4) ~= 0 and buffer.readu32(chartAt, nb * 4) == chart then
-									const same = (nx * buffer.readi8(nrm, nb * 4) + ny * buffer.readi8(nrm, nb * 4 + 1) + nz * buffer.readi8(nrm, nb * 4 + 2)) / 16129
+									const same = (
+										nx * buffer.readi8(nrm, nb * 4)
+										+ ny * buffer.readi8(nrm, nb * 4 + 1)
+										+ nz * buffer.readi8(nrm, nb * 4 + 2)
+									) / 16129
 									if same >= 0.8 then
 										const w = 1 - math.abs(d) * falloff
 										wsum += w
@@ -1372,8 +1587,16 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		for idx = 0, sizeSq - 1 do
 			if buffer.readu32(triAt, idx * 4) ~= 0 then
 				buffer.writef32(final, idx * 12, buffer.readf32(direct, idx * 12) + buffer.readf32(current, idx * 12))
-				buffer.writef32(final, idx * 12 + 4, buffer.readf32(direct, idx * 12 + 4) + buffer.readf32(current, idx * 12 + 4))
-				buffer.writef32(final, idx * 12 + 8, buffer.readf32(direct, idx * 12 + 8) + buffer.readf32(current, idx * 12 + 8))
+				buffer.writef32(
+					final,
+					idx * 12 + 4,
+					buffer.readf32(direct, idx * 12 + 4) + buffer.readf32(current, idx * 12 + 4)
+				)
+				buffer.writef32(
+					final,
+					idx * 12 + 8,
+					buffer.readf32(direct, idx * 12 + 8) + buffer.readf32(current, idx * 12 + 8)
+				)
 			end
 		end
 	end
@@ -1384,9 +1607,21 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			if buffer.readu32(triAt, idx * 4) ~= 0 then
 				const k = buffer.readf32(sunOpen, idx * 4)
 				const nr, ng, nb = sunR * k, sunG * k, sunB * k
-				buffer.writef32(final, idx * 12, buffer.readf32(final, idx * 12) - buffer.readf32(direct, idx * 12) + nr)
-				buffer.writef32(final, idx * 12 + 4, buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4) + ng)
-				buffer.writef32(final, idx * 12 + 8, buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8) + nb)
+				buffer.writef32(
+					final,
+					idx * 12,
+					buffer.readf32(final, idx * 12) - buffer.readf32(direct, idx * 12) + nr
+				)
+				buffer.writef32(
+					final,
+					idx * 12 + 4,
+					buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4) + ng
+				)
+				buffer.writef32(
+					final,
+					idx * 12 + 8,
+					buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8) + nb
+				)
 				buffer.writef32(direct, idx * 12, nr)
 				buffer.writef32(direct, idx * 12 + 4, ng)
 				buffer.writef32(direct, idx * 12 + 8, nb)
@@ -1405,7 +1640,9 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			indN += 1
 		end
 	end
-	const indirectColor: { number }? = if indN > 0 then { math.max(indR / indN, 0), math.max(indG / indN, 0), math.max(indB / indN, 0) } else nil
+	const indirectColor: { number }? = if indN > 0
+		then { math.max(indR / indN, 0), math.max(indG / indN, 0), math.max(indB / indN, 0) }
+		else nil
 
 	-- 8. the atlas picture. "Sqrt": sqrt(light / scale) with the scale = the brightest light (HDR, 8 bits). "Linear8" (Quake 2): light kept in 0 .. overbright, clamped keeping the hue,
 	--    quantized to 8 bit LINEAR steps (truncated, like qrad), then stored the same way. Both: a = the sun's share; chart edges spread outwards.
@@ -1417,7 +1654,12 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 	else
 		for idx = 0, sizeSq - 1 do
 			if buffer.readu32(triAt, idx * 4) ~= 0 then
-				maxLight = math.max(maxLight, buffer.readf32(final, idx * 12) * lightScale + ambientAdd, buffer.readf32(final, idx * 12 + 4) * lightScale + ambientAdd, buffer.readf32(final, idx * 12 + 8) * lightScale + ambientAdd)
+				maxLight = math.max(
+					maxLight,
+					buffer.readf32(final, idx * 12) * lightScale + ambientAdd,
+					buffer.readf32(final, idx * 12 + 4) * lightScale + ambientAdd,
+					buffer.readf32(final, idx * 12 + 8) * lightScale + ambientAdd
+				)
 			end
 		end
 	end
@@ -1427,10 +1669,18 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 	for idx = 0, sizeSq - 1 do
 		if buffer.readu32(triAt, idx * 4) ~= 0 then
 			buffer.writeu8(mask, idx, 1)
-			const r0, g0, b0 = buffer.readf32(final, idx * 12), buffer.readf32(final, idx * 12 + 4), buffer.readf32(final, idx * 12 + 8)
-			const dr, dg, db = buffer.readf32(direct, idx * 12), buffer.readf32(direct, idx * 12 + 4), buffer.readf32(direct, idx * 12 + 8)
+			const r0, g0, b0 =
+				buffer.readf32(final, idx * 12),
+				buffer.readf32(final, idx * 12 + 4),
+				buffer.readf32(final, idx * 12 + 8)
+			const dr, dg, db =
+				buffer.readf32(direct, idx * 12),
+				buffer.readf32(direct, idx * 12 + 4),
+				buffer.readf32(direct, idx * 12 + 8)
 			const total = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0
-			const share = if total > 1e-6 then math.clamp((0.2126 * dr + 0.7152 * dg + 0.0722 * db) / total, 0, 1) else 0
+			const share = if total > 1e-6
+				then math.clamp((0.2126 * dr + 0.7152 * dg + 0.0722 * db) / total, 0, 1)
+				else 0
 			local r, g, b = r0 * lightScale + ambientAdd, g0 * lightScale + ambientAdd, b0 * lightScale + ambientAdd
 			if linear then
 				const m = math.max(r, g, b)
@@ -1468,7 +1718,13 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				for dy = -1, 1 do
 					for dx = -1, 1 do
 						const nx, ny = x + dx, y + dy
-						if nx >= 0 and nx < size and ny >= 0 and ny < size and buffer.readu8(mask, ny * size + nx) ~= 0 then
+						if
+							nx >= 0
+							and nx < size
+							and ny >= 0
+							and ny < size
+							and buffer.readu8(mask, ny * size + nx) ~= 0
+						then
 							buffer.writeu32(rgba, idx * 4, buffer.readu32(rgba, (ny * size + nx) * 4))
 							buffer.writeu8(grown, idx, 1)
 							break
@@ -1492,7 +1748,9 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		if item.partake then
 			entries[item.source] = {
 				model = renderer:createLightmappedModel(item.obj.model, uv2[index]),
-				original = item.obj.model, cframe = item.obj.cframe, size = item.obj.size,
+				original = item.obj.model,
+				cframe = item.obj.cframe,
+				size = item.obj.size,
 			}
 		end
 	end
@@ -1509,12 +1767,20 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		const shadowOk, shadowInfo = Shadows.bake(renderer, sc, { resolution = o.shadowResolution })
 		shadowNote = if shadowOk then `; shadow map: {shadowInfo}` else `; no shadow map ({shadowInfo})`
 		if mapShadows and not shadowOk then
-			warn(`vkui lightmap: the sun's shadows come from the shadow map (sunShadows = "Map") but it could not be made: {shadowInfo}`)
+			warn(
+				`vkui lightmap: the sun's shadows come from the shadow map (sunShadows = "Map") but it could not be made: {shadowInfo}`
+			)
 		end
 	end
-	const message = `baked {partakers} static model(s) with method {cfg.method} into a {size}x{size} lightmap ({string.format("%.2f", density)} luxels per unit` ..
-		(if density < density0 - 1e-9 then `, lowered from {density0} to fit; raise maxSize or lower texelsPerUnit` else "") ..
-		`; {totalTris} triangles, {#allCharts} charts{patchInfo}) in {string.format("%.1f", os.clock() - startClock)} s` .. shadowNote
+	const message = `baked {partakers} static model(s) with method {cfg.method} into a {size}x{size} lightmap ({string.format(
+		"%.2f",
+		density
+	)} luxels per unit` .. (if density < density0 - 1e-9
+		then `, lowered from {density0} to fit; raise maxSize or lower texelsPerUnit`
+		else "") .. `; {totalTris} triangles, {#allCharts} charts{patchInfo}) in {string.format(
+		"%.1f",
+		os.clock() - startClock
+	)} s` .. shadowNote
 	return true, message
 end
 
@@ -1561,7 +1827,10 @@ end
 -- Starts a bake (nothing happens until you call job:step). See the header for the options.
 function module.start(renderer: any, sc: any, options: Options?): Job
 	const o: Options = (options or {}) :: any
-	const job = setmetatable({ done = false, ok = false, message = nil, progress = 0, _co = nil, _budget = math.huge, _slice = 0 }, JobClass) :: any
+	const job = setmetatable(
+		{ done = false, ok = false, message = nil, progress = 0, _co = nil, _budget = math.huge, _slice = 0 },
+		JobClass
+	) :: any
 	job._co = coroutine.create(function()
 		return run(job, renderer, sc, o)
 	end)
@@ -1592,7 +1861,9 @@ function module.lookup(sc: any, source: any, obj: Model.Model, renderer: any): (
 	if entry.original ~= obj.model or entry.cframe ~= obj.cframe or entry.size ~= obj.size then
 		if not state.warned then
 			state.warned = true
-			warn("vkui scene: a static model changed after world:bakeLightmaps(); it is lit the ordinary way until you bake again")
+			warn(
+				"vkui scene: a static model changed after world:bakeLightmaps(); it is lit the ordinary way until you bake again"
+			)
 		end
 		return nil, nil
 	end

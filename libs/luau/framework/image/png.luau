@@ -31,8 +31,6 @@
 	height / dispose / blend ("none" | "background" | "previous", "source" | "over") describe the frame's own rectangle. Animation frames are always RGBA8.
 
 	16-bit samples become 8-bit by rounding (v * 255 / 65535), not by dropping the low byte. Gamma, ICC profiles and cHRM are reported, never applied.
-
-	Untested at runtime; typechecked with luau-lsp.
 ]]
 
 const png = {}
@@ -63,7 +61,16 @@ export type Info = {
 	palette: Palette?,
 	gamma: number?,
 	srgbIntent: number?,
-	chromaticities: { whiteX: number, whiteY: number, redX: number, redY: number, greenX: number, greenY: number, blueX: number, blueY: number }?,
+	chromaticities: {
+		whiteX: number,
+		whiteY: number,
+		redX: number,
+		redY: number,
+		greenX: number,
+		greenY: number,
+		blueX: number,
+		blueY: number,
+	}?,
 	iccProfileName: string?,
 	iccProfile: buffer?,
 	physical: { x: number, y: number, unit: string }?, -- unit: "meter" | "unknown"
@@ -119,7 +126,10 @@ type Header = {
 --------------------------------------------------------------------------
 
 const function be32(b: buffer, o: number): number
-	return buffer.readu8(b, o) * 16777216 + buffer.readu8(b, o + 1) * 65536 + buffer.readu8(b, o + 2) * 256 + buffer.readu8(b, o + 3)
+	return buffer.readu8(b, o) * 16777216
+		+ buffer.readu8(b, o + 1) * 65536
+		+ buffer.readu8(b, o + 2) * 256
+		+ buffer.readu8(b, o + 3)
 end
 
 const function be16(b: buffer, o: number): number
@@ -165,7 +175,10 @@ end
 const function zlibDecompress(data: buffer): buffer
 	const zlib = zune.serde and zune.serde.zlib
 	if not zlib then
-		error("png: zune.serde.zlib is unavailable; decode the image yourself and call renderer:createTexture(w, h, rgba)", 3)
+		error(
+			"png: zune.serde.zlib is unavailable; decode the image yourself and call renderer:createTexture(w, h, rgba)",
+			3
+		)
 	end
 	return (zlib.decompress :: (buffer) -> buffer)(data) -- cast: zlib.decompress is overloaded (buffer | string)
 end
@@ -255,7 +268,8 @@ const function readHeader(b: buffer, chunks: { Chunk }): Header
 	if channels == nil then
 		error("png: unsupported colour type " .. ctype, 3)
 	end
-	const validDepth = if ctype == 0 then (depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16)
+	const validDepth = if ctype == 0
+		then (depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16)
 		elseif ctype == 3 then (depth == 1 or depth == 2 or depth == 4 or depth == 8)
 		else (depth == 8 or depth == 16)
 	if not validDepth then
@@ -560,7 +574,7 @@ const function unfilter(raw: buffer, offset: number, rowBytes: number, ph: numbe
 			for x = 0, rowBytes - 1 do
 				const a = if x >= bpp then buffer.readu8(pix, row + x - bpp) else 0
 				const up = if y > 0 then buffer.readu8(pix, prev + x) else 0
-				const c = if (x >= bpp and y > 0) then buffer.readu8(pix, prev + x - bpp) else 0
+				const c = if x >= bpp and y > 0 then buffer.readu8(pix, prev + x - bpp) else 0
 				const p = a + up - c
 				const pa, pb, pc = math.abs(p - a), math.abs(p - up), math.abs(p - c)
 				const pr = if pa <= pb and pa <= pc then a elseif pb <= pc then up else c
@@ -628,7 +642,11 @@ const function convertPass(
 				buffer.copy(out, (oy * outWidth + x0) * 4, pix, py * rowBytes, pw * 4)
 			else
 				for px = 0, pw - 1 do
-					buffer.writeu32(out, (oy * outWidth + x0 + px * dx) * 4, buffer.readu32(pix, py * rowBytes + px * 4))
+					buffer.writeu32(
+						out,
+						(oy * outWidth + x0 + px * dx) * 4,
+						buffer.readu32(pix, py * rowBytes + px * 4)
+					)
 				end
 			end
 		end
@@ -696,7 +714,13 @@ const function convertPass(
 			else -- 6: RGBA at 16 bit, or RGBA8 into a wide output
 				if depth == 8 then
 					const i = rowBase + px * 4
-					put(o, sc(buffer.readu8(pix, i)), sc(buffer.readu8(pix, i + 1)), sc(buffer.readu8(pix, i + 2)), sc(buffer.readu8(pix, i + 3)))
+					put(
+						o,
+						sc(buffer.readu8(pix, i)),
+						sc(buffer.readu8(pix, i + 1)),
+						sc(buffer.readu8(pix, i + 2)),
+						sc(buffer.readu8(pix, i + 3))
+					)
 				else
 					const i = rowBase + px * 8
 					put(o, sc(be16(pix, i)), sc(be16(pix, i + 2)), sc(be16(pix, i + 4)), sc(be16(pix, i + 6)))
@@ -854,7 +878,16 @@ const function clearRect(canvas: buffer, canvasWidth: number, x: number, y: numb
 end
 
 -- Draws an RGBA8 frame onto the canvas. over = alpha-composite (non-premultiplied), otherwise the pixels replace the canvas.
-const function drawFrame(canvas: buffer, canvasWidth: number, frame: buffer, x: number, y: number, w: number, h: number, over: boolean)
+const function drawFrame(
+	canvas: buffer,
+	canvasWidth: number,
+	frame: buffer,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	over: boolean
+)
 	for row = 0, h - 1 do
 		const srcRow = row * w * 4
 		const dstRow = ((y + row) * canvasWidth + x) * 4
@@ -1020,7 +1053,10 @@ function png.encode(width: number, height: number, rgba: buffer, level: number?)
 	end
 	const rowBytes = width * 4
 	if buffer.len(rgba) < rowBytes * height then
-		error(`png.encode: the pixel buffer holds {buffer.len(rgba)} bytes, {rowBytes * height} are needed for {width} x {height}`, 2)
+		error(
+			`png.encode: the pixel buffer holds {buffer.len(rgba)} bytes, {rowBytes * height} are needed for {width} x {height}`,
+			2
+		)
 	end
 	const zlib = zune.serde and zune.serde.zlib
 	if not zlib then
@@ -1030,7 +1066,10 @@ function png.encode(width: number, height: number, rgba: buffer, level: number?)
 	for y = 0, height - 1 do
 		buffer.copy(raw, y * (rowBytes + 1) + 1, rgba, y * rowBytes, rowBytes)
 	end
-	const packed = (zlib.compress :: (buffer, { level: number? }?) -> buffer)(raw, if level ~= nil then { level = level } else nil)
+	const packed = (zlib.compress :: (buffer, { level: number? }?) -> buffer)(
+		raw,
+		if level ~= nil then { level = level } else nil
+	)
 	const n = buffer.len(packed)
 	const out = buffer.create(8 + (12 + 13) + (12 + n) + 12)
 	for i, byte in { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A } do

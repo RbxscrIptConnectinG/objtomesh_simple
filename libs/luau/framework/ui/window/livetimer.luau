@@ -10,7 +10,7 @@
 	stop()
 
 	The callback runs inside glfw.pollEvents(): it must not yield, and an error in it is not propagated by this module (pcall it
-	yourself). Windows rounds the interval up to its timer resolution (about 15.6 ms). Untested.
+	yourself). Windows rounds the interval up to its timer resolution (about 15.6 ms).
 ]]
 
 const ffi = zune.ffi

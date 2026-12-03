@@ -25,7 +25,6 @@
 	A value the toolkit rejects (e.g. an effect with a wrong name) raises its normal error on the next frame. Frozen tables refuse changes; the reason is shown
 	under the list.
 
-	Untested.
 ]]
 
 const imgui = require("../imgui")
@@ -45,14 +44,36 @@ const RED = { 1, 0.35, 0.35, 1 }
 
 -- fields of a widget that are not listed: links to other objects, results of the layout, internals
 const HIDDEN: { [string]: boolean } = {
-	parent = true, children = true, gui = true, kind = true, world = true, renderer = true, window = true,
-	ax = true, ay = true, aw = true, ah = true, contentW = true, contentH = true,
+	parent = true,
+	children = true,
+	gui = true,
+	kind = true,
+	world = true,
+	renderer = true,
+	window = true,
+	ax = true,
+	ay = true,
+	aw = true,
+	ah = true,
+	contentW = true,
+	contentH = true,
 }
 
 -- fields every widget has: listed, but not removable (see create() in ui/widget/init.luau). The defaults of the widget's kind are added to this.
 const BASE_LOCKED: { [string]: boolean } = {
-	visible = true, ZIndex = true, position = true, size = true, anchor = true, scrollY = true, textColor = true, textSize = true,
-	align = true, valign = true, lineHeight = true, textPadding = true, color = true,
+	visible = true,
+	ZIndex = true,
+	position = true,
+	size = true,
+	anchor = true,
+	scrollY = true,
+	textColor = true,
+	textSize = true,
+	align = true,
+	valign = true,
+	lineHeight = true,
+	textPadding = true,
+	color = true,
 }
 
 -- fields whose value is one of a fixed set of names (nested ones are looked up as "parent.key" first)
@@ -92,62 +113,169 @@ const function sg(name: string, value: any): Suggestion
 end
 
 const OUTLINE: { Suggestion } = {
-	sg("color", { 0, 0, 0, 1 }), sg("thickness", 1), sg("transparency", 0), sg("positionMode", "Outer"), sg("enabled", true),
+	sg("color", { 0, 0, 0, 1 }),
+	sg("thickness", 1),
+	sg("transparency", 0),
+	sg("positionMode", "Outer"),
+	sg("enabled", true),
 }
 const OUTLINE_CONTENT: { Suggestion } = {
-	sg("color", { 0, 0, 0, 1 }), sg("thickness", 2), sg("transparency", 0), sg("positionMode", "Outer"), sg("lineJoin", "Round"), sg("enabled", true),
+	sg("color", { 0, 0, 0, 1 }),
+	sg("thickness", 2),
+	sg("transparency", 0),
+	sg("positionMode", "Outer"),
+	sg("lineJoin", "Round"),
+	sg("enabled", true),
 }
 
 -- known fields to add by name, per parent field ("" = the widget itself); the value is the default that gets added
 const SUGGESTIONS: { [string]: { Suggestion } } = {
 	[""] = {
-		sg("Name", ""), sg("LayoutOrder", 0), sg("clip", true), sg("interactive", true), sg("disabled", false),
-		sg("backgroundTransparency", 0), sg("textTransparency", 0), sg("imageTransparency", 0),
-		sg("transparencyMethod", "blend"), sg("antiAlias", "Grayscale"), sg("interpolation", "Linear"), sg("ZIndexBehavior", "Sibling"),
-		sg("autoSize", "xy"), sg("border", { width = 1, color = { 1, 1, 1, 1 } }), sg("effects", {}), sg("shaders", {}), sg("viewShaders", {}),
-		sg("text", ""), sg("font", ""), sg("textScaled", false), sg("minTextSize", 8), sg("maxTextSize", 64), sg("wrap", true),
-		sg("hoverColor", { 0.33, 0.53, 0.93, 1 }), sg("pressedColor", { 0.18, 0.35, 0.7, 1 }), sg("disabledColor", { 0.3, 0.3, 0.33, 1 }),
-		sg("texture", ""), sg("image", ""), sg("svg", ""), sg("svgColor", { 1, 1, 1, 1 }), sg("svgScale", 1), sg("fit", "stretch"),
-		sg("backgroundColor", { 0, 0, 0, 0 }), sg("editable", true), sg("multiline", false), sg("placeholder", ""), sg("maxLength", 100),
-		sg("placeholderColor", { 1, 1, 1, 0.35 }), sg("selectionColor", { 0.25, 0.45, 0.9, 0.55 }), sg("caretColor", { 1, 1, 1, 1 }),
-		sg("focusColor", { 0.35, 0.6, 1, 1 }), sg("scrollSpeed", 48), sg("scrollbarColor", { 1, 1, 1, 0.06 }), sg("thumbColor", { 1, 1, 1, 0.35 }),
-		sg("modelColor", { 0.8, 0.8, 0.88, 1 }), sg("modelTransparencyMethod", "blend"), sg("yaw", 0.6), sg("pitch", 0.35), sg("zoom", 1), sg("fov", 0.8),
-		sg("autoRotate", 0.5), sg("zoomable", false), sg("doubleSided", true), sg("roughness", 0.5), sg("metalness", 0),
-		sg("ambientOcclusionStrength", 1), sg("normalMapFormat", "OpenGL"),
+		sg("Name", ""),
+		sg("LayoutOrder", 0),
+		sg("clip", true),
+		sg("interactive", true),
+		sg("disabled", false),
+		sg("backgroundTransparency", 0),
+		sg("textTransparency", 0),
+		sg("imageTransparency", 0),
+		sg("transparencyMethod", "blend"),
+		sg("antiAlias", "Grayscale"),
+		sg("interpolation", "Linear"),
+		sg("ZIndexBehavior", "Sibling"),
+		sg("autoSize", "xy"),
+		sg("border", { width = 1, color = { 1, 1, 1, 1 } }),
+		sg("effects", {}),
+		sg("shaders", {}),
+		sg("viewShaders", {}),
+		sg("text", ""),
+		sg("font", ""),
+		sg("textScaled", false),
+		sg("minTextSize", 8),
+		sg("maxTextSize", 64),
+		sg("wrap", true),
+		sg("hoverColor", { 0.33, 0.53, 0.93, 1 }),
+		sg("pressedColor", { 0.18, 0.35, 0.7, 1 }),
+		sg("disabledColor", { 0.3, 0.3, 0.33, 1 }),
+		sg("texture", ""),
+		sg("image", ""),
+		sg("svg", ""),
+		sg("svgColor", { 1, 1, 1, 1 }),
+		sg("svgScale", 1),
+		sg("fit", "stretch"),
+		sg("backgroundColor", { 0, 0, 0, 0 }),
+		sg("editable", true),
+		sg("multiline", false),
+		sg("placeholder", ""),
+		sg("maxLength", 100),
+		sg("placeholderColor", { 1, 1, 1, 0.35 }),
+		sg("selectionColor", { 0.25, 0.45, 0.9, 0.55 }),
+		sg("caretColor", { 1, 1, 1, 1 }),
+		sg("focusColor", { 0.35, 0.6, 1, 1 }),
+		sg("scrollSpeed", 48),
+		sg("scrollbarColor", { 1, 1, 1, 0.06 }),
+		sg("thumbColor", { 1, 1, 1, 0.35 }),
+		sg("modelColor", { 0.8, 0.8, 0.88, 1 }),
+		sg("modelTransparencyMethod", "blend"),
+		sg("yaw", 0.6),
+		sg("pitch", 0.35),
+		sg("zoom", 1),
+		sg("fov", 0.8),
+		sg("autoRotate", 0.5),
+		sg("zoomable", false),
+		sg("doubleSided", true),
+		sg("roughness", 0.5),
+		sg("metalness", 0),
+		sg("ambientOcclusionStrength", 1),
+		sg("normalMapFormat", "OpenGL"),
 		sg("highlight", {
-			fillColor = { 1, 1, 0, 1 }, fillTransparency = 0.5, outlineColor = { 1, 1, 1, 1 }, outlineTransparency = 0, outlineThickness = 2, outlineStyle = "Round", depthMode = "Occluded",
+			fillColor = { 1, 1, 0, 1 },
+			fillTransparency = 0.5,
+			outlineColor = { 1, 1, 1, 1 },
+			outlineTransparency = 0,
+			outlineThickness = 2,
+			outlineStyle = "Round",
+			depthMode = "Occluded",
 		}),
 	},
 	border = { sg("width", 1), sg("color", { 1, 1, 1, 1 }) },
 	effects = {
 		sg("aspectRatio", { value = 1, type = "fitWithinMaxSize", dominantAxis = "width" }),
-		sg("listLayout", { fillDirection = "Vertical", padding = 4 }), sg("padding", 8),
+		sg("listLayout", { fillDirection = "Vertical", padding = 4 }),
+		sg("padding", 8),
 		sg("outline", { color = { 0, 0, 0, 1 }, thickness = 1, positionMode = "Outer" }),
 		sg("outlineContent", { color = { 0, 0, 0, 1 }, thickness = 2, positionMode = "Outer", lineJoin = "Round" }),
 	},
 	aspectRatio = { sg("value", 1), sg("type", "fitWithinMaxSize"), sg("dominantAxis", "width") },
 	listLayout = {
-		sg("fillDirection", "Vertical"), sg("padding", 4), sg("sortOrder", "LayoutOrder"), sg("wraps", false), sg("horizontalAlignment", "Left"),
-		sg("verticalAlignment", "Top"), sg("horizontalFlex", "None"), sg("verticalFlex", "None"), sg("itemLineAlignment", "Automatic"),
+		sg("fillDirection", "Vertical"),
+		sg("padding", 4),
+		sg("sortOrder", "LayoutOrder"),
+		sg("wraps", false),
+		sg("horizontalAlignment", "Left"),
+		sg("verticalAlignment", "Top"),
+		sg("horizontalFlex", "None"),
+		sg("verticalFlex", "None"),
+		sg("itemLineAlignment", "Automatic"),
 	},
 	outline = OUTLINE,
 	outlineContent = OUTLINE_CONTENT,
 	highlight = {
-		sg("fillColor", { 1, 1, 0, 1 }), sg("fillTransparency", 0.5), sg("outlineColor", { 1, 1, 1, 1 }), sg("outlineTransparency", 0),
-		sg("outlineThickness", 2), sg("outlineStyle", "Round"), sg("depthMode", "Occluded"),
+		sg("fillColor", { 1, 1, 0, 1 }),
+		sg("fillTransparency", 0.5),
+		sg("outlineColor", { 1, 1, 1, 1 }),
+		sg("outlineTransparency", 0),
+		sg("outlineThickness", 2),
+		sg("outlineStyle", "Round"),
+		sg("depthMode", "Occluded"),
 	},
 }
 
 -- types offered for a new field
 type TypeChoice = { label: string, make: () -> any }
 const TYPES: { TypeChoice } = {
-	{ label = "boolean", make = function() return false end },
-	{ label = "number", make = function() return 0 end },
-	{ label = "string", make = function() return "" end },
-	{ label = "colour {r, g, b, a}", make = function() return { 1, 1, 1, 1 } end },
-	{ label = "vector {x, y}", make = function() return { 0, 0 } end },
-	{ label = "udim2 {sx, ox, sy, oy}", make = function() return { 0, 0, 0, 0 } end },
-	{ label = "table", make = function() return {} end },
+	{
+		label = "boolean",
+		make = function()
+			return false
+		end,
+	},
+	{
+		label = "number",
+		make = function()
+			return 0
+		end,
+	},
+	{
+		label = "string",
+		make = function()
+			return ""
+		end,
+	},
+	{
+		label = "colour {r, g, b, a}",
+		make = function()
+			return { 1, 1, 1, 1 }
+		end,
+	},
+	{
+		label = "vector {x, y}",
+		make = function()
+			return { 0, 0 }
+		end,
+	},
+	{
+		label = "udim2 {sx, ox, sy, oy}",
+		make = function()
+			return { 0, 0, 0, 0 }
+		end,
+	},
+	{
+		label = "table",
+		make = function()
+			return {}
+		end,
+	},
 }
 const TYPE_LABELS: { string } = {}
 for _, t in TYPES do
@@ -374,7 +502,11 @@ function impl.editRow(env: Env, owner: any, key: any, path: string, parentKey: s
 						end)
 					end
 				end
-				ui:tooltip(if vectorN == 2 then "switch to {scaleX, offsetX, scaleY, offsetY}" else "switch to {x, y} (the offsets; the scales are dropped)")
+				ui:tooltip(
+					if vectorN == 2
+						then "switch to {scaleX, offsetX, scaleY, offsetY}"
+						else "switch to {x, y} (the offsets; the scales are dropped)"
+				)
 			end
 			removeButton(env, owner, key, removable)
 		else

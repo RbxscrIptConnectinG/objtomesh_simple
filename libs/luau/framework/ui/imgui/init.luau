@@ -28,7 +28,6 @@
 	(created, grown, updated glyph by glyph): frame() answers those requests with renderer:createTexture / updateTexture and destroys the replaced ones.
 	Your own textures can be shown with ui:image(texture, w, h).
 
-	Everything here is untested with the real renderer (the wrapper itself was smoke-tested with a fake backend).
 ]]
 
 const native = require("@self/native")
@@ -57,8 +56,15 @@ imgui.Cond = {} :: { [string]: number }
 imgui.Col = {} :: { [string]: number }
 
 const CONSTANT_GROUPS: { [string]: { [string]: number } } = {
-	WindowFlags = imgui.WindowFlags, TreeNodeFlags = imgui.TreeFlags, TableFlags = imgui.TableFlags, TableColumnFlags = imgui.TableColumnFlags,
-	InputTextFlags = imgui.InputTextFlags, SelectableFlags = imgui.SelectableFlags, ColorEditFlags = imgui.ColorEditFlags, Cond = imgui.Cond, Col = imgui.Col,
+	WindowFlags = imgui.WindowFlags,
+	TreeNodeFlags = imgui.TreeFlags,
+	TableFlags = imgui.TableFlags,
+	TableColumnFlags = imgui.TableColumnFlags,
+	InputTextFlags = imgui.InputTextFlags,
+	SelectableFlags = imgui.SelectableFlags,
+	ColorEditFlags = imgui.ColorEditFlags,
+	Cond = imgui.Cond,
+	Col = imgui.Col,
 }
 
 const FLT_MAX = 3.4028235e38
@@ -70,20 +76,44 @@ const STRING_CACHE_LIMIT = 1500
 const Context = {}
 Context.__index = Context
 
-export type WindowOptions = { x: number?, y: number?, w: number?, h: number?, autoSize: boolean?, flags: number?, bgAlpha: number?, open: string? }
+export type WindowOptions = {
+	x: number?,
+	y: number?,
+	w: number?,
+	h: number?,
+	autoSize: boolean?,
+	flags: number?,
+	bgAlpha: number?,
+	open: string?,
+}
 export type ChildOptions = { w: number?, h: number?, border: boolean?, flags: number? }
 
 type ContextData = {
-	renderer: any, glfwWindow: any, info: any,
-	strCache: { [string]: any }, strCount: number, states: { [string]: any },
+	renderer: any,
+	glfwWindow: any,
+	info: any,
+	strCache: { [string]: any },
+	strCount: number,
+	states: { [string]: any },
 	known: { [string]: any }, -- the last value each edit* helper wrote to / read from its state (see Context._synced)
-	textures: { [number]: any }, ownedTextures: { [number]: boolean }, textureIds: { [any]: number }, nextTextureId: number,
+	textures: { [number]: any },
+	ownedTextures: { [number]: boolean },
+	textureIds: { [any]: number },
+	nextTextureId: number,
 	vertexBuffer: buffer,
-	captureMouse: boolean, captureKeyboard: boolean,
-	errors: { [string]: boolean }, disconnect: { () -> () },
+	captureMouse: boolean,
+	captureKeyboard: boolean,
+	errors: { [string]: boolean },
+	disconnect: { () -> () },
 	mouse: (() -> (number?, number?))?,
-	framesDrawn: number, lastVertices: number, lastCommands: number, lastErrorCount: number,
-	version: string, versionNum: number, libraryPath: string, destroyed: boolean,
+	framesDrawn: number,
+	lastVertices: number,
+	lastCommands: number,
+	lastErrorCount: number,
+	version: string,
+	versionNum: number,
+	libraryPath: string,
+	destroyed: boolean,
 }
 export type Context = typeof(setmetatable({} :: ContextData, Context))
 
@@ -114,14 +144,37 @@ function imgui.new(renderer: any, window: any, options: Options?): Context
 		end
 	end
 
-	const self = (setmetatable({
-		renderer = renderer, glfwWindow = window, info = allocNative(48), strCache = {}, strCount = 0, states = {}, known = {},
-		textures = {}, ownedTextures = {}, textureIds = setmetatable({}, { __mode = "k" }), nextTextureId = FIRST_TEXTURE_ID,
-		vertexBuffer = buffer.create(VERTEX_BYTES * 4096),
-		captureMouse = false, captureKeyboard = false, errors = {}, disconnect = {},
-		framesDrawn = 0, lastVertices = 0, lastCommands = 0, lastErrorCount = 0,
-		version = "?", versionNum = 0, libraryPath = path, destroyed = false,
-	} :: any, Context) :: any) :: Context
+	const self = (
+		setmetatable(
+			{
+				renderer = renderer,
+				glfwWindow = window,
+				info = allocNative(48),
+				strCache = {},
+				strCount = 0,
+				states = {},
+				known = {},
+				textures = {},
+				ownedTextures = {},
+				textureIds = setmetatable({}, { __mode = "k" }),
+				nextTextureId = FIRST_TEXTURE_ID,
+				vertexBuffer = buffer.create(VERTEX_BYTES * 4096),
+				captureMouse = false,
+				captureKeyboard = false,
+				errors = {},
+				disconnect = {},
+				framesDrawn = 0,
+				lastVertices = 0,
+				lastCommands = 0,
+				lastErrorCount = 0,
+				version = "?",
+				versionNum = 0,
+				libraryPath = path,
+				destroyed = false,
+			} :: any,
+			Context
+		) :: any
+	) :: Context
 
 	self.version = native.readCString(fn("version")(), 32)
 	self.versionNum = fn("versionNum")() :: number
@@ -304,7 +357,13 @@ end
 function Context.child(self: Context, id: string, body: () -> (), opts: ChildOptions?)
 	const o: ChildOptions = opts or {}
 	const fn = native.fn
-	const visible = fn("beginChild")(self:_cstr(id), o.w or 0, o.h or 0, if o.border == false then 0 else 1, o.flags or 0) ~= 0
+	const visible = fn("beginChild")(
+		self:_cstr(id),
+		o.w or 0,
+		o.h or 0,
+		if o.border == false then 0 else 1,
+		o.flags or 0
+	) ~= 0
 	if visible then
 		self:_guard(id, body)
 	end
@@ -387,7 +446,14 @@ function Context.slider(self: Context, label: string, key: string, min: number, 
 	return s:readf32(0)
 end
 
-function Context.sliderInt(self: Context, label: string, key: string, min: number, max: number, initial: number?): number
+function Context.sliderInt(
+	self: Context,
+	label: string,
+	key: string,
+	min: number,
+	max: number,
+	initial: number?
+): number
 	const s = self:_state("int:" .. key, 4, function(p: any)
 		p:writei32(0, initial or min)
 	end)
@@ -480,7 +546,14 @@ function Context.editBool(self: Context, label: string, key: string, value: bool
 end
 
 -- Drag field (drag with the mouse, or Ctrl+click and type); no limits. speed: units per pixel (default: 1% of the value, at least 0.01); fmt: printf format.
-function Context.editNumber(self: Context, label: string, key: string, value: number, speed: number?, fmt: string?): (number, boolean)
+function Context.editNumber(
+	self: Context,
+	label: string,
+	key: string,
+	value: number,
+	speed: number?,
+	fmt: string?
+): (number, boolean)
 	const s = self:_state("enum:" .. key, 4, function() end)
 	if self:_synced("enum:" .. key, value) then
 		s:writef32(0, value)
@@ -496,7 +569,13 @@ function Context.editNumber(self: Context, label: string, key: string, value: nu
 end
 
 -- Single-line text field of up to maxLength bytes (default 1023); returns (text, changed). Longer values are not editable here (they would be cut): the caller checks.
-function Context.editText(self: Context, label: string, key: string, value: string, maxLength: number?): (string, boolean)
+function Context.editText(
+	self: Context,
+	label: string,
+	key: string,
+	value: string,
+	maxLength: number?
+): (string, boolean)
 	const size = (maxLength or 1023) + 1
 	const stateKey = `etext:{key}:{size}`
 	const s = self:_state(stateKey, size, function() end)
@@ -515,7 +594,13 @@ function Context.editText(self: Context, label: string, key: string, value: stri
 end
 
 -- Drop-down list; index is 1-based (0 or out of range shows an empty box). Returns (index, changed).
-function Context.editCombo(self: Context, label: string, key: string, items: { string }, index: number): (number, boolean)
+function Context.editCombo(
+	self: Context,
+	label: string,
+	key: string,
+	items: { string },
+	index: number
+): (number, boolean)
 	const s = self:_state("ecombo:" .. key, 4, function() end)
 	if self:_synced("ecombo:" .. key, index) then
 		s:writei32(0, index - 1)
@@ -583,7 +668,9 @@ end
 
 -- Collapsing header; the body runs while it is open.
 function Context.collapsing(self: Context, label: string, body: () -> (), defaultOpen: boolean?)
-	if native.fn("collapsingHeader")(self:_cstr(label), if defaultOpen then imgui.TreeFlags.DefaultOpen else 0) ~= 0 then
+	if
+		native.fn("collapsingHeader")(self:_cstr(label), if defaultOpen then imgui.TreeFlags.DefaultOpen else 0) ~= 0
+	then
 		self:_guard(label, body)
 	end
 end
@@ -680,7 +767,9 @@ function Context.demoWindow(self: Context, key: string)
 end
 
 -- Numbers for debug panels: { framerate (ImGui's), commands + vertices (last frame, as drawn), textures (all known), ownedTextures (the ones ImGui asked for) }
-function Context.stats(self: Context): { framerate: number, commands: number, vertices: number, textures: number, ownedTextures: number }
+function Context.stats(
+	self: Context
+): { framerate: number, commands: number, vertices: number, textures: number, ownedTextures: number }
 	local textures, owned = 0, 0
 	for id in self.textures do
 		textures += 1
@@ -688,7 +777,13 @@ function Context.stats(self: Context): { framerate: number, commands: number, ve
 			owned += 1
 		end
 	end
-	return { framerate = native.fn("framerate")() :: number, commands = self.lastCommands, vertices = self.lastVertices, textures = textures, ownedTextures = owned }
+	return {
+		framerate = native.fn("framerate")() :: number,
+		commands = self.lastCommands,
+		vertices = self.lastVertices,
+		textures = textures,
+		ownedTextures = owned,
+	}
 end
 
 function Context.setScale(_self: Context, scale: number)
@@ -719,22 +814,34 @@ function Context.connectInput(self: Context, getMouse: () -> (number?, number?))
 	const fn = native.fn
 	self.mouse = getMouse
 	const window = self.glfwWindow -- (not `window`: that is the name of the ImGui window method)
-	keep(self.disconnect, window:connect("mouseButton", function(_, button, action)
-		if button >= 0 and button <= 4 then
-			fn("mouseButton")(button, if action ~= 0 then 1 else 0)
-		end
-	end))
-	keep(self.disconnect, window:connect("scroll", function(_, dx, dy)
-		fn("mouseWheel")(dx, dy)
-	end))
-	keep(self.disconnect, window:connect("char", function(_, cp)
-		fn("char")(cp)
-	end))
-	keep(self.disconnect, window:connect("key", function(_, key, _scancode, action)
-		if action ~= 2 then -- ImGui makes its own key repeats
-			fn("key")(key, if action ~= 0 then 1 else 0)
-		end
-	end))
+	keep(
+		self.disconnect,
+		window:connect("mouseButton", function(_, button, action)
+			if button >= 0 and button <= 4 then
+				fn("mouseButton")(button, if action ~= 0 then 1 else 0)
+			end
+		end)
+	)
+	keep(
+		self.disconnect,
+		window:connect("scroll", function(_, dx, dy)
+			fn("mouseWheel")(dx, dy)
+		end)
+	)
+	keep(
+		self.disconnect,
+		window:connect("char", function(_, cp)
+			fn("char")(cp)
+		end)
+	)
+	keep(
+		self.disconnect,
+		window:connect("key", function(_, key, _scancode, action)
+			if action ~= 2 then -- ImGui makes its own key repeats
+				fn("key")(key, if action ~= 0 then 1 else 0)
+			end
+		end)
+	)
 end
 
 ---------------------------------------------------------------------------

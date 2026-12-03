@@ -68,8 +68,6 @@
 	API of this module: new() -> World, isWorld(v), render(renderer, scene, x, y, w, h, hooks), and the classes World, Camera, Model, Light
 	(Model.new(model, size, cframe, options), world:add(model), Camera.new{...}, Light.new{...}, Sun.new{...}, Environment.new{...}),
 	bake(renderer, scene, options) / unbake(scene) / isBaked(scene) / releaseShadows(scene), Skybox, bakeLightmaps(renderer, scene, options) / startLightmapBake / unbakeLightmaps / isLightmapBaked.
-
-	Untested at runtime; typechecked with luau-lsp.
 ]]
 
 const Camera = require("@self/entities/camera")

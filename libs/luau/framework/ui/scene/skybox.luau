@@ -38,7 +38,6 @@
 	The sky is drawn into every ViewportFrame whose scene has `skybox`, behind everything else (not for objects with shaders: they get their own layer, over the sky). Needs renderer/shaders/sky.frag
 	(with embedMode: shadersBuffers["sky.frag"]).
 
-	Untested at runtime; typechecked with luau-lsp.
 ]]
 
 const bob = require("@libs/luau/framework/image/bob")
@@ -55,7 +54,8 @@ const FACE_NAMES: { string } = { "top", "bottom", "front", "back", "left", "righ
 -- the order of the faces in the GPU atlas (3 x 2, see sky.frag)
 const ATLAS_ORDER: { string } = { "right", "left", "top", "bottom", "front", "back" }
 -- other names of the faces (the whole layer name has to be one of them)
-const FACE_ALIASES: { [string]: string } = { up = "top", down = "bottom", dn = "bottom", ft = "front", bk = "back", lf = "left", rt = "right" }
+const FACE_ALIASES: { [string]: string } =
+	{ up = "top", down = "bottom", dn = "bottom", ft = "front", bk = "back", lf = "left", rt = "right" }
 
 -- the direction of the point (u, v) of a face (u to the right, v down, both 0..1) is origin + u * U + v * V, before it is normalized
 const FACE_BASIS: { [string]: { number } } = {
@@ -194,11 +194,18 @@ const function cubeFromEquirect(rgb: buffer, w: number, h: number, size: number)
 				const xa, xb = x0 % w, (x0 + 1) % w
 				const ya, yb = math.clamp(y0, 0, h - 1), math.clamp(y0 + 1, 0, h - 1)
 				const w00, w10, w01, w11 = (1 - sx) * (1 - sy), sx * (1 - sy), (1 - sx) * sy, sx * sy
-				const o00, o10, o01, o11 = (ya * w + xa) * 12, (ya * w + xb) * 12, (yb * w + xa) * 12, (yb * w + xb) * 12
+				const o00, o10, o01, o11 =
+					(ya * w + xa) * 12, (ya * w + xb) * 12, (yb * w + xa) * 12, (yb * w + xb) * 12
 				const at = (ty * size + tx) * 12
 				for c = 0, 8, 4 do
-					buffer.writef32(out, at + c,
-						buffer.readf32(rgb, o00 + c) * w00 + buffer.readf32(rgb, o10 + c) * w10 + buffer.readf32(rgb, o01 + c) * w01 + buffer.readf32(rgb, o11 + c) * w11)
+					buffer.writef32(
+						out,
+						at + c,
+						buffer.readf32(rgb, o00 + c) * w00
+							+ buffer.readf32(rgb, o10 + c) * w10
+							+ buffer.readf32(rgb, o01 + c) * w01
+							+ buffer.readf32(rgb, o11 + c) * w11
+					)
 				end
 			end
 		end
@@ -271,10 +278,23 @@ const function assemble(big: { [string]: buffer }, size: number, isHdr: boolean,
 	if TONEMAP_CODE[tonemap] == nil then
 		error(`Skybox: tonemap must be "None", "Reinhard" or "ACES" (got "{tostring(tonemap)}")`, 3)
 	end
-	return setmetatable({
-		size = small, faces = reduced, average = average, intensity = o.intensity or 1, exposure = o.exposure or 1, tonemap = tonemap,
-		rotation = o.rotation or 0, hdr = isHdr, faceSize = size, big = big, texture = nil, textureOwner = nil,
-	} :: SkyboxData, SkyboxClass)
+	return setmetatable(
+		{
+			size = small,
+			faces = reduced,
+			average = average,
+			intensity = o.intensity or 1,
+			exposure = o.exposure or 1,
+			tonemap = tonemap,
+			rotation = o.rotation or 0,
+			hdr = isHdr,
+			faceSize = size,
+			big = big,
+			texture = nil,
+			textureOwner = nil,
+		} :: SkyboxData,
+		SkyboxClass
+	)
 end
 
 --[[
@@ -291,9 +311,15 @@ function SkyboxClass.new(faces: { [string]: FaceInput }, options: SkyboxOptions?
 			maxSide = math.max(maxSide, f.width, f.height)
 			if f.rgb ~= nil then
 				isHdr = true
-				assert(buffer.len(f.rgb) >= f.width * f.height * 12, `Skybox.new: the rgb buffer of "{name}" is too small`)
+				assert(
+					buffer.len(f.rgb) >= f.width * f.height * 12,
+					`Skybox.new: the rgb buffer of "{name}" is too small`
+				)
 			elseif f.rgba ~= nil then
-				assert(buffer.len(f.rgba) >= f.width * f.height * 4, `Skybox.new: the rgba buffer of "{name}" is too small`)
+				assert(
+					buffer.len(f.rgba) >= f.width * f.height * 4,
+					`Skybox.new: the rgba buffer of "{name}" is too small`
+				)
 			else
 				error(`Skybox.new: the face "{name}" needs rgba (8 bit) or rgb (f32 triples)`, 2)
 			end
@@ -307,7 +333,9 @@ function SkyboxClass.new(faces: { [string]: FaceInput }, options: SkyboxOptions?
 	for _, name in FACE_NAMES do
 		const f = faces[name]
 		if f ~= nil then
-			big[name] = if f.rgb ~= nil then reduceF32(f.rgb, f.width, f.height, size) else reduceRgba8(f.rgba :: buffer, f.width, f.height, size)
+			big[name] = if f.rgb ~= nil
+				then reduceF32(f.rgb, f.width, f.height, size)
+				else reduceRgba8(f.rgba :: buffer, f.width, f.height, size)
 		end
 	end
 	return assemble(big, size, isHdr, o)
@@ -438,12 +466,27 @@ function SkyboxClass.upload(self: Skybox, renderer: any): any
 end
 
 -- Draws the sky into the pixel rect (x, y, w, h) as seen by a camera at `cframe` (its CFrame) with the vertical field of view `fov` (degrees). Used by scene/render.luau.
-function SkyboxClass.draw(self: Skybox, renderer: any, x: number, y: number, w: number, h: number, cframe: any, fov: number)
+function SkyboxClass.draw(
+	self: Skybox,
+	renderer: any,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	cframe: any,
+	fov: number
+)
 	const texture = self:upload(renderer)
-	const right, up, forward = self:toLocal(cframe.RightVector), self:toLocal(cframe.UpVector), self:toLocal(cframe.LookVector)
+	const right, up, forward =
+		self:toLocal(cframe.RightVector), self:toLocal(cframe.UpVector), self:toLocal(cframe.LookVector)
 	renderer:drawSky(texture, x, y, w, h, {
-		right = { right.x, right.y, right.z }, up = { up.x, up.y, up.z }, forward = { forward.x, forward.y, forward.z },
-		tanHalfY = math.tan(math.rad(fov) / 2), exposure = self.exposure, tonemap = TONEMAP_CODE[self.tonemap] or 0, faceSize = self.faceSize,
+		right = { right.x, right.y, right.z },
+		up = { up.x, up.y, up.z },
+		forward = { forward.x, forward.y, forward.z },
+		tanHalfY = math.tan(math.rad(fov) / 2),
+		exposure = self.exposure,
+		tonemap = TONEMAP_CODE[self.tonemap] or 0,
+		faceSize = self.faceSize,
 	})
 end
 

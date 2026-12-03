@@ -39,7 +39,6 @@
 	BOB.md has the full description.
 
 	Memory: nine tables of up to 16 MB (sized from the body: 2^(log2(size)+4) entries, 2^16 .. 2^22) - small bodies use small tables - plus the body twice.
-	Untested on real systems (checked with a Lua 5.3 port of this very code and against a JS prototype).
 ]]
 
 const ac = {}
@@ -83,8 +82,39 @@ end
 
 -- squash(d) = 4096 / (1 + e^(-d / 256)), interpolated from this table (lpaq1)
 const SQUASH_KNOTS: { number } = {
-	1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079,
-	4085, 4089, 4092, 4093, 4094,
+	1,
+	2,
+	3,
+	6,
+	10,
+	16,
+	27,
+	45,
+	73,
+	120,
+	194,
+	310,
+	488,
+	747,
+	1101,
+	1546,
+	2047,
+	2549,
+	2994,
+	3348,
+	3607,
+	3785,
+	3901,
+	3975,
+	4022,
+	4050,
+	4068,
+	4079,
+	4085,
+	4089,
+	4092,
+	4093,
+	4094,
 }
 
 const function squash(d: number): number
@@ -174,8 +204,19 @@ const function cleanRegions(list: { Region }?, size: number): { Region }
 	end
 	local minStart = 0
 	for _, r in list do
-		const ok = r.start == math.floor(r.start) and r.stride == math.floor(r.stride) and r.rows == math.floor(r.rows) and r.bpp == math.floor(r.bpp)
-		if ok and r.start >= minStart and r.stride >= 2 and r.rows >= 1 and r.bpp >= 1 and r.bpp <= 8 and r.start + r.rows * r.stride <= size then
+		const ok = r.start == math.floor(r.start)
+			and r.stride == math.floor(r.stride)
+			and r.rows == math.floor(r.rows)
+			and r.bpp == math.floor(r.bpp)
+		if
+			ok
+			and r.start >= minStart
+			and r.stride >= 2
+			and r.rows >= 1
+			and r.bpp >= 1
+			and r.bpp <= 8
+			and r.start + r.rows * r.stride <= size
+		then
 			table.insert(out, { start = r.start, stride = r.stride, rows = r.rows, bpp = r.bpp })
 			minStart = r.start + r.rows * r.stride
 		end
@@ -192,7 +233,15 @@ end
 -- `pix` holds what is modelled: the body, except that inside pixel rows the row filter is undone (pix = raw pixel values).
 -- structured: the pixel rows (and palettes) are found by parsing the body as it is coded (profile 3 / 4, hasMeta = the body has a metadata
 -- block); otherwise they are the given regions (profile 2).
-const function run(encode: boolean, src: buffer, srcPos: number, n: number, regions: { Region }, structured: boolean, hasMeta: boolean): (buffer, number)
+const function run(
+	encode: boolean,
+	src: buffer,
+	srcPos: number,
+	n: number,
+	regions: { Region },
+	structured: boolean,
+	hasMeta: boolean
+): (buffer, number)
 	const srcLen = buffer.len(src)
 	local tb = ceilLog2(n) + 4
 	if tb < 16 then
@@ -591,7 +640,11 @@ const function run(encode: boolean, src: buffer, srcPos: number, n: number, regi
 				const candidate = buffer.readu32(ht, h * 4)
 				if candidate > 0 then
 					local l = 0
-					while l < 32 and candidate - 1 - l >= 0 and buffer.readu8(buf, candidate - 1 - l) == buffer.readu8(buf, pos - l) do
+					while
+						l < 32
+						and candidate - 1 - l >= 0
+						and buffer.readu8(buf, candidate - 1 - l) == buffer.readu8(buf, pos - l)
+					do
 						l += 1
 					end
 					if l >= 1 then

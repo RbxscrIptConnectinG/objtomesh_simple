@@ -6,7 +6,7 @@
 	however many passes draw it (colour, shadow map, ambient occlusion depth, highlight mask): the entry is remembered on the pose. Draws without a pose bind the first entry
 	of the frame, which is never read.
 	At most SKIN_DRAWS - 1 poses per frame (configs/renderer.luau); more are drawn in the bind pose, with a warning.
-	Untested on real hardware.
+
 ]]
 
 const vk = require("./vk")
@@ -26,29 +26,65 @@ const methods: any = {}
 function methods:_createSkinObjects()
 	ffi.scope(function(a)
 		const binding = vk.new("VkDescriptorSetLayoutBinding", {
-			binding = 0, descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, descriptorCount = 1, stageFlags = C.SHADER_VERTEX,
+			binding = 0,
+			descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC,
+			descriptorCount = 1,
+			stageFlags = C.SHADER_VERTEX,
 		}, a)
-		self.skinDsl = self:_create("vkCreateDescriptorSetLayout", vk.new("VkDescriptorSetLayoutCreateInfo", {
-			sType = C.ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, bindingCount = 1, pBindings = binding,
-		}, a))
-		const size = vk.new("VkDescriptorPoolSize", { type = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, descriptorCount = 1 }, a)
-		self.skinPool = self:_create("vkCreateDescriptorPool", vk.new("VkDescriptorPoolCreateInfo", {
-			sType = C.ST_DESCRIPTOR_POOL_CREATE_INFO, maxSets = 1, poolSizeCount = 1, pPoolSizes = size,
-		}, a))
-		vk.check(self.L.vkAllocateDescriptorSets(self.dev, vk.new("VkDescriptorSetAllocateInfo", {
-			sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO, descriptorPool = self.skinPool, descriptorSetCount = 1,
-			pSetLayouts = vk.ptrArray({ self.skinDsl }, a),
-		}, a), self.out), "vkAllocateDescriptorSets (skin)")
+		self.skinDsl = self:_create(
+			"vkCreateDescriptorSetLayout",
+			vk.new("VkDescriptorSetLayoutCreateInfo", {
+				sType = C.ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+				bindingCount = 1,
+				pBindings = binding,
+			}, a)
+		)
+		const size =
+			vk.new("VkDescriptorPoolSize", { type = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, descriptorCount = 1 }, a)
+		self.skinPool = self:_create(
+			"vkCreateDescriptorPool",
+			vk.new("VkDescriptorPoolCreateInfo", {
+				sType = C.ST_DESCRIPTOR_POOL_CREATE_INFO,
+				maxSets = 1,
+				poolSizeCount = 1,
+				pPoolSizes = size,
+			}, a)
+		)
+		vk.check(
+			self.L.vkAllocateDescriptorSets(
+				self.dev,
+				vk.new("VkDescriptorSetAllocateInfo", {
+					sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO,
+					descriptorPool = self.skinPool,
+					descriptorSetCount = 1,
+					pSetLayouts = vk.ptrArray({ self.skinDsl }, a),
+				}, a),
+				self.out
+			),
+			"vkAllocateDescriptorSets (skin)"
+		)
 		self.skinSet = self.out:readptr(0)
 	end)
 	-- one region of SKIN_DRAWS entries per frame in flight (the CPU writes the entries of the frame it records while the GPU reads the others)
-	self.skinUbo = self:_makeBuffer(FRAMES * SKIN_DRAWS * SKIN_STRIDE, C.BUFFER_UNIFORM, C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT)
+	self.skinUbo =
+		self:_makeBuffer(FRAMES * SKIN_DRAWS * SKIN_STRIDE, C.BUFFER_UNIFORM, C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT)
 	ffi.scope(function(a)
-		const bufInfo = vk.new("VkDescriptorBufferInfo", { buffer = self.skinUbo.buffer, offset = 0, range = SKIN_BLOCK }, a)
-		self.L.vkUpdateDescriptorSets(self.dev, 1, vk.new("VkWriteDescriptorSet", {
-			sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = self.skinSet, dstBinding = 0, descriptorCount = 1,
-			descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, pBufferInfo = bufInfo,
-		}, a), 0, nil)
+		const bufInfo =
+			vk.new("VkDescriptorBufferInfo", { buffer = self.skinUbo.buffer, offset = 0, range = SKIN_BLOCK }, a)
+		self.L.vkUpdateDescriptorSets(
+			self.dev,
+			1,
+			vk.new("VkWriteDescriptorSet", {
+				sType = C.ST_WRITE_DESCRIPTOR_SET,
+				dstSet = self.skinSet,
+				dstBinding = 0,
+				descriptorCount = 1,
+				descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC,
+				pBufferInfo = bufInfo,
+			}, a),
+			0,
+			nil
+		)
 	end)
 	self.skinSetArr = ffi.alloc(8, 8) -- the set, as the array vkCmdBindDescriptorSets wants
 	self.skinSetArr:writeptr(0, self.skinSet)
@@ -76,7 +112,9 @@ function methods:_skinEntry(pose: any): number?
 	if self.skinCount >= SKIN_DRAWS - 1 then
 		if not self.skinWarned then
 			self.skinWarned = true
-			warn(`vkui: more than {SKIN_DRAWS - 1} posed models in one frame - the rest is drawn in the bind pose (SKIN_DRAWS in configs/renderer.luau)`)
+			warn(
+				`vkui: more than {SKIN_DRAWS - 1} posed models in one frame - the rest is drawn in the bind pose (SKIN_DRAWS in configs/renderer.luau)`
+			)
 		end
 		return nil
 	end

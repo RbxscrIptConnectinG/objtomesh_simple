@@ -26,7 +26,6 @@
 	    size would change how they look.
 	  - Everything is drawn once more, so a screenshot costs about as much as (number of widgets + 1) small frames, plus reading the pixels back and converting them on the CPU
 	    (a 4K picture takes a few seconds in Luau). The limits are the GPU's maximum image size and 100 million pixels.
-	Untested on real hardware.
 ]]
 
 const vk = require("./vk")
@@ -72,7 +71,13 @@ end
 -- GPU pixels (premultiplied, RGBA or BGRA) -> RGBA8 that is not premultiplied, optionally over a background colour {r, g, b, a} (0..1).
 -- With `w` (the image's width) it also returns the bounding box (minX, minY, maxX, maxY) of the pixels that are not fully transparent (maxX < 0 = none).
 -- Whole pixels are read as one u32: transparent ones (most of a layer) are skipped, opaque ones are only reordered; just the rest is computed per channel.
-const function convert(raw: buffer, count: number, bgra: boolean, bg: { number }?, w: number?): (buffer, number?, number?, number?, number?)
+const function convert(
+	raw: buffer,
+	count: number,
+	bgra: boolean,
+	bg: { number }?,
+	w: number?
+): (buffer, number?, number?, number?, number?)
 	const out = buffer.create(count * 4)
 	local pr, pg, pb, pa = 0.0, 0.0, 0.0, 0.0 -- the background, premultiplied, 0..255
 	local hasBg = false
@@ -90,13 +95,25 @@ const function convert(raw: buffer, count: number, bgra: boolean, bg: { number }
 		end
 		if a == 255 then
 			-- opaque: no background shows through, no division; BGRA only needs red and blue swapped
-			buffer.writeu32(out, o, if bgra then bit32.bor(bit32.band(px, 0xFF00FF00), bit32.lshift(bit32.band(px, 255), 16), bit32.band(bit32.rshift(px, 16), 255)) else px)
+			buffer.writeu32(
+				out,
+				o,
+				if bgra
+					then bit32.bor(
+						bit32.band(px, 0xFF00FF00),
+						bit32.lshift(bit32.band(px, 255), 16),
+						bit32.band(bit32.rshift(px, 16), 255)
+					)
+					else px
+			)
 		else
 			local r, g, b
 			if bgra then
-				r, g, b = bit32.band(bit32.rshift(px, 16), 255), bit32.band(bit32.rshift(px, 8), 255), bit32.band(px, 255)
+				r, g, b =
+					bit32.band(bit32.rshift(px, 16), 255), bit32.band(bit32.rshift(px, 8), 255), bit32.band(px, 255)
 			else
-				r, g, b = bit32.band(px, 255), bit32.band(bit32.rshift(px, 8), 255), bit32.band(bit32.rshift(px, 16), 255)
+				r, g, b =
+					bit32.band(px, 255), bit32.band(bit32.rshift(px, 8), 255), bit32.band(bit32.rshift(px, 16), 255)
 			end
 			local fa: number = a
 			if hasBg then
@@ -145,7 +162,11 @@ function methods:_captureBounds(list: { any }, from: number, to: number): (numbe
 	const buf = self.cpu :: buffer
 	const function add(x0: number, y0: number, x1: number, y1: number, clip: { number }?)
 		if clip ~= nil then
-			x0, y0, x1, y1 = math.max(x0, clip[1]), math.max(y0, clip[2]), math.min(x1, clip[1] + clip[3]), math.min(y1, clip[2] + clip[4])
+			x0, y0, x1, y1 =
+				math.max(x0, clip[1]),
+				math.max(y0, clip[2]),
+				math.min(x1, clip[1] + clip[3]),
+				math.min(y1, clip[2] + clip[4])
 		end
 		if x1 > x0 and y1 > y0 then
 			minX, minY, maxX, maxY = math.min(minX, x0), math.min(minY, y0), math.max(maxX, x1), math.max(maxY, y1)
@@ -177,7 +198,16 @@ function methods:_captureBounds(list: { any }, from: number, to: number): (numbe
 end
 
 -- Replays `list` into the canvas (cw x ch pixels) and returns the pixels of the rectangle x, y, w, h as the GPU wrote them (premultiplied, RGBA or BGRA order).
-function methods:_captureRender(canvas: any, cw: number, ch: number, list: { any }, x: number, y: number, w: number, h: number): buffer
+function methods:_captureRender(
+	canvas: any,
+	cw: number,
+	ch: number,
+	list: { any },
+	x: number,
+	y: number,
+	w: number,
+	h: number
+): buffer
 	const L = self.L
 	const size = w * h * 4
 	const staging = self:_makeBuffer(size, C.BUFFER_TRANSFER_DST, C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT)
@@ -187,10 +217,23 @@ function methods:_captureRender(canvas: any, cw: number, ch: number, list: { any
 		self:_replay(cb, list)
 		self.targetW, self.targetH = nil, nil
 		L.vkCmdEndRenderPass(cb)
-		self:_barrier(cb, canvas.image.image, C.LAYOUT_SHADER_READ_ONLY, C.LAYOUT_TRANSFER_SRC, 0, C.ACCESS_TRANSFER_READ,
-			C.STAGE_FRAGMENT_SHADER, C.STAGE_TRANSFER, C.ASPECT_COLOR)
+		self:_barrier(
+			cb,
+			canvas.image.image,
+			C.LAYOUT_SHADER_READ_ONLY,
+			C.LAYOUT_TRANSFER_SRC,
+			0,
+			C.ACCESS_TRANSFER_READ,
+			C.STAGE_FRAGMENT_SHADER,
+			C.STAGE_TRANSFER,
+			C.ASPECT_COLOR
+		)
 		ffi.scope(function(a)
-			const region = vk.new("VkBufferImageCopy", { aspectMask = C.ASPECT_COLOR, layerCount = 1, ox = x, oy = y, width = w, height = h, depth = 1 }, a)
+			const region = vk.new(
+				"VkBufferImageCopy",
+				{ aspectMask = C.ASPECT_COLOR, layerCount = 1, ox = x, oy = y, width = w, height = h, depth = 1 },
+				a
+			)
 			L.vkCmdCopyImageToBuffer(cb, canvas.image.image, C.LAYOUT_TRANSFER_SRC, staging.buffer, 1, region)
 		end)
 	end)
@@ -201,7 +244,14 @@ function methods:_captureRender(canvas: any, cw: number, ch: number, list: { any
 end
 
 -- An RGBA image (w x h) cut to the rectangle minX..maxX, minY..maxY (inclusive).
-const function cropTo(rgba: buffer, w: number, minX: number, minY: number, maxX: number, maxY: number): (buffer, number, number)
+const function cropTo(
+	rgba: buffer,
+	w: number,
+	minX: number,
+	minY: number,
+	maxX: number,
+	maxY: number
+): (buffer, number, number)
 	const nw, nh = maxX - minX + 1, maxY - minY + 1
 	const out = buffer.create(nw * nh * 4)
 	for y = 0, nh - 1 do
@@ -385,7 +435,10 @@ function methods:_capture(req: any): any
 		error(`screenshot: {cw} x {ch} is above the biggest image this GPU can make ({limit} pixels per side)`, 0)
 	end
 	if cw * ch > MAX_PIXELS then
-		error(`screenshot: {cw} x {ch} is {math.floor(cw * ch / 1e6)} million pixels, the limit is {MAX_PIXELS / 1e6} million`, 0)
+		error(
+			`screenshot: {cw} x {ch} is {math.floor(cw * ch / 1e6)} million pixels, the limit is {MAX_PIXELS / 1e6} million`,
+			0
+		)
 	end
 
 	const L, dev = self.L, self.dev

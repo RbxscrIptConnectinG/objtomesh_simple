@@ -8,7 +8,6 @@
 //     Luau answers them with vk_texture_*(). Older ImGui (1.91.x) just has one font atlas, which is handed to Luau as a "create" request.
 //
 // Build: see imgui/BUILD.md. It is a "unity" build: this file #includes the ImGui sources, so the only thing you compile is this file with -I<imgui dir>.
-// Everything here is untested on real hardware (written against the ImGui headers and smoke-tested with a fake backend only).
 
 #include <stdio.h>
 #include <stdlib.h>

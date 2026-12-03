@@ -25,7 +25,7 @@
 		react.luau    React hooks (separate: it needs ../react)
 
 	FMOD itself is not included (download the SDK from fmod.com): put fmod.dll / libfmod.so / libfmod.dylib next to your script.
-	Written from the FMOD Engine 2.04 manual; untested against the real library.
+	Written from the FMOD Engine 2.04 manual;
 ]]
 
 const Channel = require("@self/channel")

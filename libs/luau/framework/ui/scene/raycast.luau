@@ -27,7 +27,6 @@
 	log2(triangles) box tests. world:prepareRaycast() builds them all at once (e.g. while loading) so the first ray in the game does not stutter. The renderer keeps a CPU copy of each model's
 	vertices for this (renderer/resources.luau: model.cpu, 32 bytes per vertex).
 
-	Untested at runtime; typechecked with luau-lsp.
 ]]
 
 const Model = require("./entities/model")
@@ -60,7 +59,10 @@ export type RaycastResult = {
 }
 
 function ParamsClass.new(): RaycastParams
-	return setmetatable({ FilterType = "Exclude", FilterDescendantsInstances = {}, IgnoreInvisible = true } :: RaycastParamsData, ParamsClass)
+	return setmetatable(
+		{ FilterType = "Exclude", FilterDescendantsInstances = {}, IgnoreInvisible = true } :: RaycastParamsData,
+		ParamsClass
+	)
 end
 
 -- One model (or object table) or a list of them -> the list.
@@ -142,8 +144,14 @@ const function build(cpu: buffer, firstVertex: number, count: number): Bvh
 	for t = 1, count do
 		const o = (firstVertex + (t - 1) * 3) * SOURCE_STRIDE
 		const ax, ay, az = buffer.readf32(cpu, o), buffer.readf32(cpu, o + 4), buffer.readf32(cpu, o + 8)
-		const bx, by, bz = buffer.readf32(cpu, o + SOURCE_STRIDE), buffer.readf32(cpu, o + SOURCE_STRIDE + 4), buffer.readf32(cpu, o + SOURCE_STRIDE + 8)
-		const qx, qy, qz = buffer.readf32(cpu, o + 2 * SOURCE_STRIDE), buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 4), buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 8)
+		const bx, by, bz =
+			buffer.readf32(cpu, o + SOURCE_STRIDE),
+			buffer.readf32(cpu, o + SOURCE_STRIDE + 4),
+			buffer.readf32(cpu, o + SOURCE_STRIDE + 8)
+		const qx, qy, qz =
+			buffer.readf32(cpu, o + 2 * SOURCE_STRIDE),
+			buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 4),
+			buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 8)
 		lox[t], loy[t], loz[t] = math.min(ax, bx, qx), math.min(ay, by, qy), math.min(az, bz, qz)
 		hix[t], hiy[t], hiz[t] = math.max(ax, bx, qx), math.max(ay, by, qy), math.max(az, bz, qz)
 		cx[t], cy[t], cz[t] = (ax + bx + qx) / 3, (ay + by + qy) / 3, (az + bz + qz) / 3
@@ -170,7 +178,8 @@ const function build(cpu: buffer, firstVertex: number, count: number): Bvh
 			mxz = math.max(mxz, hiz[t])
 		end
 		const b = nodes * 6
-		bounds[b + 1], bounds[b + 2], bounds[b + 3], bounds[b + 4], bounds[b + 5], bounds[b + 6] = mnx, mny, mnz, mxx, mxy, mxz
+		bounds[b + 1], bounds[b + 2], bounds[b + 3], bounds[b + 4], bounds[b + 5], bounds[b + 6] =
+			mnx, mny, mnz, mxx, mxy, mxz
 		nodes += 1
 		left[nodes], right[nodes], start[nodes] = 0, 0, 0
 	end
@@ -231,7 +240,15 @@ const function build(cpu: buffer, firstVertex: number, count: number): Bvh
 		table.insert(stack, mid)
 		table.insert(stack, hi)
 	end
-	return { count = count, first = firstVertex, order = order, bounds = bounds, left = left, right = right, start = start }
+	return {
+		count = count,
+		first = firstVertex,
+		order = order,
+		bounds = bounds,
+		left = left,
+		right = right,
+		start = start,
+	}
 end
 
 -- The BVH of a renderer model (made on the first call); nil when the model has no CPU copy of its vertices.
@@ -259,7 +276,17 @@ const function bvhOf(model: any): Bvh?
 end
 
 -- Entry distance (along the ray, in units of the direction) of the ray into the box of node `id`; nil when it misses or enters after `limit`.
-const function boxEntry(bounds: { number }, id: number, ox: number, oy: number, oz: number, ix: number, iy: number, iz: number, limit: number): number?
+const function boxEntry(
+	bounds: { number },
+	id: number,
+	ox: number,
+	oy: number,
+	oz: number,
+	ix: number,
+	iy: number,
+	iz: number,
+	limit: number
+): number?
 	const b = id * 6 - 5
 	local a1: number = (bounds[b] - ox) * ix
 	local a2: number = (bounds[b + 3] - ox) * ix
@@ -285,7 +312,18 @@ end
 	front-facing = counter-clockwise seen from the ray; `flip` turns that round (a mirrored model); with doubleSided = false the back faces are skipped.
 ]]
 const function intersect(
-	bvh: Bvh, cpu: buffer, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, limit: number, doubleSided: boolean, flip: boolean, anyHit: boolean?
+	bvh: Bvh,
+	cpu: buffer,
+	ox: number,
+	oy: number,
+	oz: number,
+	dx: number,
+	dy: number,
+	dz: number,
+	limit: number,
+	doubleSided: boolean,
+	flip: boolean,
+	anyHit: boolean?
 ): (number?, number?, number?, number?)
 	const ix = 1 / (if dx ~= 0 then dx else 1e-30)
 	const iy = 1 / (if dy ~= 0 then dy else 1e-30)
@@ -311,8 +349,14 @@ const function intersect(
 				const tri = order[k]
 				const o = (first + (tri - 1) * 3) * SOURCE_STRIDE
 				const ax, ay, az = buffer.readf32(cpu, o), buffer.readf32(cpu, o + 4), buffer.readf32(cpu, o + 8)
-				const e1x, e1y, e1z = buffer.readf32(cpu, o + SOURCE_STRIDE) - ax, buffer.readf32(cpu, o + SOURCE_STRIDE + 4) - ay, buffer.readf32(cpu, o + SOURCE_STRIDE + 8) - az
-				const e2x, e2y, e2z = buffer.readf32(cpu, o + 2 * SOURCE_STRIDE) - ax, buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 4) - ay, buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 8) - az
+				const e1x, e1y, e1z =
+					buffer.readf32(cpu, o + SOURCE_STRIDE) - ax,
+					buffer.readf32(cpu, o + SOURCE_STRIDE + 4) - ay,
+					buffer.readf32(cpu, o + SOURCE_STRIDE + 8) - az
+				const e2x, e2y, e2z =
+					buffer.readf32(cpu, o + 2 * SOURCE_STRIDE) - ax,
+					buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 4) - ay,
+					buffer.readf32(cpu, o + 2 * SOURCE_STRIDE + 8) - az
 				const px, py, pz = dy * e2z - dz * e2y, dz * e2x - dx * e2z, dx * e2y - dy * e2x -- d x e2
 				const det = e1x * px + e1y * py + e1z * pz
 				if det == 0 then
@@ -416,7 +460,17 @@ function module.cast(objects: { any }, origin: vector, direction: vector, params
 		const o = obj:toModelSpace(origin)
 		const d = cf:VectorToObjectSpace(direction)
 		const t, tri, u, v = intersect(
-			bvh, model.cpu, o.x, o.y, o.z, d.x / s.x, d.y / s.y, d.z / s.z, limit, obj.doubleSided, s.x * s.y * s.z < 0
+			bvh,
+			model.cpu,
+			o.x,
+			o.y,
+			o.z,
+			d.x / s.x,
+			d.y / s.y,
+			d.z / s.z,
+			limit,
+			obj.doubleSided,
+			s.x * s.y * s.z < 0
 		)
 		if t ~= nil and tri ~= nil and u ~= nil and v ~= nil then
 			limit = t
@@ -429,12 +483,19 @@ function module.cast(objects: { any }, origin: vector, direction: vector, params
 	-- the face normal of the triangle: model space -> world (normals use the inverse of the scale), turned to the side the ray came from
 	const base = (hitBvh.first + (hitTri - 1) * 3) * SOURCE_STRIDE
 	const ax, ay, az = buffer.readf32(hitCpu, base), buffer.readf32(hitCpu, base + 4), buffer.readf32(hitCpu, base + 8)
-	const bx, by, bz = buffer.readf32(hitCpu, base + SOURCE_STRIDE), buffer.readf32(hitCpu, base + SOURCE_STRIDE + 4), buffer.readf32(hitCpu, base + SOURCE_STRIDE + 8)
-	const qx, qy, qz = buffer.readf32(hitCpu, base + 2 * SOURCE_STRIDE), buffer.readf32(hitCpu, base + 2 * SOURCE_STRIDE + 4), buffer.readf32(hitCpu, base + 2 * SOURCE_STRIDE + 8)
+	const bx, by, bz =
+		buffer.readf32(hitCpu, base + SOURCE_STRIDE),
+		buffer.readf32(hitCpu, base + SOURCE_STRIDE + 4),
+		buffer.readf32(hitCpu, base + SOURCE_STRIDE + 8)
+	const qx, qy, qz =
+		buffer.readf32(hitCpu, base + 2 * SOURCE_STRIDE),
+		buffer.readf32(hitCpu, base + 2 * SOURCE_STRIDE + 4),
+		buffer.readf32(hitCpu, base + 2 * SOURCE_STRIDE + 8)
 	const e1x, e1y, e1z, e2x, e2y, e2z = bx - ax, by - ay, bz - az, qx - ax, qy - ay, qz - az
 	const target = hitObj :: Model.Model
 	const s = target.size
-	const local_ = vector.create((e1y * e2z - e1z * e2y) / s.x, (e1z * e2x - e1x * e2z) / s.y, (e1x * e2y - e1y * e2x) / s.z)
+	const local_ =
+		vector.create((e1y * e2z - e1z * e2y) / s.x, (e1z * e2x - e1x * e2z) / s.y, (e1x * e2y - e1y * e2x) / s.z)
 	local normal = target.cframe:VectorToWorldSpace(local_)
 	const nl = vector.magnitude(normal)
 	normal = if nl > 0 then normal / nl else vector.create(0, 1, 0)
@@ -443,8 +504,12 @@ function module.cast(objects: { any }, origin: vector, direction: vector, params
 	end
 	const w = 1 - hitU - hitV
 	const uvA, uvB, uvC = base + 24, base + SOURCE_STRIDE + 24, base + 2 * SOURCE_STRIDE + 24
-	const uvx = w * buffer.readf32(hitCpu, uvA) + hitU * buffer.readf32(hitCpu, uvB) + hitV * buffer.readf32(hitCpu, uvC)
-	const uvy = w * buffer.readf32(hitCpu, uvA + 4) + hitU * buffer.readf32(hitCpu, uvB + 4) + hitV * buffer.readf32(hitCpu, uvC + 4)
+	const uvx = w * buffer.readf32(hitCpu, uvA)
+		+ hitU * buffer.readf32(hitCpu, uvB)
+		+ hitV * buffer.readf32(hitCpu, uvC)
+	const uvy = w * buffer.readf32(hitCpu, uvA + 4)
+		+ hitU * buffer.readf32(hitCpu, uvB + 4)
+		+ hitV * buffer.readf32(hitCpu, uvC + 4)
 	return {
 		Instance = hitSource,
 		Position = origin + direction * limit,

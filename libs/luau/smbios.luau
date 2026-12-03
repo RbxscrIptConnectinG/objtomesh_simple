@@ -30,7 +30,6 @@
 	About "parsing" the serial itself: its format is up to the board maker (an ASUS, MSI or Gigabyte serial is just a string), there is no
 	standard that encodes a date or model in it, so this module returns the text as is.
 
-	Untested on real hardware (written from the DMTF SMBIOS reference specification 3.x and the Win32 documentation); typechecked with luau-lsp.
 ]]
 
 const ffi = zune.ffi
@@ -369,7 +368,9 @@ const function formatUuid(s: Structure, offset: number): string?
 	const function hex(i: number): string
 		return string.format("%02x", buffer.readu8(b, offset + i))
 	end
-	return `{hex(3)}{hex(2)}{hex(1)}{hex(0)}-{hex(5)}{hex(4)}-{hex(7)}{hex(6)}-{hex(8)}{hex(9)}-{hex(10)}{hex(11)}{hex(12)}{hex(13)}{hex(14)}{hex(15)}`
+	return `{hex(3)}{hex(2)}{hex(1)}{hex(0)}-{hex(5)}{hex(4)}-{hex(7)}{hex(6)}-{hex(8)}{hex(9)}-{hex(10)}{hex(11)}{hex(
+		12
+	)}{hex(13)}{hex(14)}{hex(15)}`
 end
 
 -- Parses the table once and keeps it: the hardware does not change while the script runs.
@@ -519,7 +520,10 @@ function module.baseboard(): (Baseboard?, string?)
 		if zune.platform.os == "linux" then
 			const board = baseboardFromSysfs()
 			if board then
-				return board, if board.rawSerialNumber == nil then "the serial number needs root (/sys/class/dmi/id/board_serial)" else nil
+				return board,
+					if board.rawSerialNumber == nil
+						then "the serial number needs root (/sys/class/dmi/id/board_serial)"
+						else nil
 			end
 		end
 		return nil, err
@@ -538,7 +542,10 @@ function module.motherboardSerial(): (string?, string?)
 		return nil, err
 	end
 	if board.serialNumber == nil then
-		return nil, err or (if board.rawSerialNumber then `the firmware only has a placeholder ("{board.rawSerialNumber}")` else "the firmware has no serial number")
+		return nil,
+			err or (if board.rawSerialNumber
+				then `the firmware only has a placeholder ("{board.rawSerialNumber}")`
+				else "the firmware has no serial number")
 	end
 	return board.serialNumber, nil
 end

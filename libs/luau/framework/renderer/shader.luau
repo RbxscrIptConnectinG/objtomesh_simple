@@ -24,7 +24,6 @@
 		ui.createApp({ shaders = { libraryPath = "libs/shaderc_shared.dll", shaders = "path/to/shaders" } })    -- loads ui.vert ui.frag model.vert model.frag model_dither.frag
 		ui.createApp({ shaders = { shaders = { modelFrag = "my/water.frag", modelVert = "my/model.vert" } } })  -- any subset, per file
 
-	Untested on real systems (written from the shaderc C API header).
 ]]
 
 const ffi = zune.ffi
@@ -74,7 +73,14 @@ const function candidates(): { string }
 			table.insert(list, sdk .. "/lib/libshaderc_shared.1.dylib")
 			table.insert(list, sdk .. "/lib/libshaderc_shared.dylib")
 		end
-		for _, p in { "libshaderc_shared.1.dylib", "libshaderc_shared.dylib", "/usr/local/lib/libshaderc_shared.dylib", "/opt/homebrew/lib/libshaderc_shared.dylib" } do
+		for _, p in
+			{
+				"libshaderc_shared.1.dylib",
+				"libshaderc_shared.dylib",
+				"/usr/local/lib/libshaderc_shared.dylib",
+				"/opt/homebrew/lib/libshaderc_shared.dylib",
+			}
+		do
 			table.insert(list, p)
 		end
 	else
@@ -105,7 +111,8 @@ const function openLibrary(): any
 		end
 		last = result
 	end
-	libError = "shader: could not load the shaderc library (install the Vulkan SDK, or call shader.setLibraryPath(path)). Last error: " .. tostring(last)
+	libError = "shader: could not load the shaderc library (install the Vulkan SDK, or call shader.setLibraryPath(path)). Last error: "
+		.. tostring(last)
 	return nil
 end
 
@@ -132,7 +139,15 @@ const function compile(source: string, stage: string, name: string?): (buffer?, 
 		L.shaderc_compile_options_set_target_env(options, 0, VULKAN_1_0) -- Vulkan 1.0
 		L.shaderc_compile_options_set_optimization_level(options, 2) -- performance
 
-		const result = L.shaderc_compile_into_spv(compiler, arena:cstring(source), #source, kind, arena:cstring(name or "shader"), arena:cstring("main"), options)
+		const result = L.shaderc_compile_into_spv(
+			compiler,
+			arena:cstring(source),
+			#source,
+			kind,
+			arena:cstring(name or "shader"),
+			arena:cstring("main"),
+			options
+		)
 
 		local out: buffer? = nil
 		local err: string? = nil
@@ -201,9 +216,20 @@ const function expandMemory(source: string, includes: { [string]: any }, depth: 
 			const key = string.match(name, "([^/\\]+)$") or name
 			const included = includes[key]
 			if included == nil then
-				error(`shader: {label} includes "{name}", which is not among the embedded files (add "{key}" to shadersBuffers)`, 0)
+				error(
+					`shader: {label} includes "{name}", which is not among the embedded files (add "{key}" to shadersBuffers)`,
+					0
+				)
 			end
-			table.insert(out, expandMemory(if type(included) == "buffer" then buffer.tostring(included) else included, includes, depth + 1, key))
+			table.insert(
+				out,
+				expandMemory(
+					if type(included) == "buffer" then buffer.tostring(included) else included,
+					includes,
+					depth + 1,
+					key
+				)
+			)
 		else
 			table.insert(out, line)
 		end
@@ -214,7 +240,10 @@ end
 -- Reads a shader file and returns SPIR-V as a buffer. Raises an error with the compiler output when it fails.
 -- options: stage (for .glsl or unusual extensions), cache (write/use "<path>.spv"),
 --   for a buffer: includes (file name -> buffer | string, makes `#include` lines work) and name (for error messages)
-const function load(path: string | buffer, options: { stage: string?, cache: boolean?, includes: { [string]: any }?, name: string? }?): buffer
+const function load(
+	path: string | buffer,
+	options: { stage: string?, cache: boolean?, includes: { [string]: any }?, name: string? }?
+): buffer
 	const o = options or {}
 	if type(path) == "buffer" then
 		-- bytes of a shader file: SPIR-V is returned as is, GLSL text is compiled (options.stage is required; #include lines work only with options.includes)
@@ -226,7 +255,8 @@ const function load(path: string | buffer, options: { stage: string?, cache: boo
 		end
 		const label = o.name or "<buffer>"
 		const text = buffer.tostring(path)
-		const out, err = compile(if o.includes ~= nil then expandMemory(text, o.includes, 0, label) else text, o.stage, label)
+		const out, err =
+			compile(if o.includes ~= nil then expandMemory(text, o.includes, 0, label) else text, o.stage, label)
 		if not out then
 			error(err or "shader: compilation failed", 2)
 		end
