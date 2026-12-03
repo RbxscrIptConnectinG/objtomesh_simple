@@ -14,6 +14,17 @@
 	world:addModel(ground, 20, CFrame.new(0, -1, 0), { static = true })
 	world:bake(renderer, { resolution = 4096 })                    -- bakes the shadows of the static models once (returns ok, message)
 	world:unbake() / world:isBaked() / world:releaseShadows()
+
+	Lightmaps (scene/lightmap.luau: baked sun + sky + bounces for the static models, in an atlas):
+	world.skybox = Skybox.fromBob(zune.fs.readFile("sky.bob", true))     -- optional: drawn behind the models, and the sky light of the lightmap bake (Skybox.fromHdr for HDR)
+	const ok, info = world:bakeLightmaps(renderer, { texelsPerUnit = 4, bounces = 2 })        -- blocks until done
+	const job = world:startLightmapBake(renderer, options); job:step(0.008) every frame until job.done     -- without freezing; job.progress, job.ok, job.message
+	world:unbakeLightmaps() / world:isLightmapBaked()
+
+	Rays (scene/raycast.luau):
+	const params = Raycast.RaycastParams.new(); params.FilterDescendantsInstances = { ship }     -- "Exclude" (default) | "Include"
+	const hit = world:raycast(origin, direction, params)    -- the length of `direction` is the range; nil on a miss; hit.Instance / Position / Normal / Distance
+	world:prepareRaycast()                                  -- builds the acceleration structures now (otherwise at the first ray at each model)
 ]]
 
 const CFrame = require("@core/cframe")
@@ -23,6 +34,9 @@ const Model = require("./entities/model")
 const Sun = require("./entities/sun")
 const Environment = require("./entities/environment")
 const Shadows = require("./shadows")
+const Raycast = require("./raycast")
+const Lightmap = require("./lightmap")
+const Skybox = require("./skybox")
 
 const WorldClass = {}
 WorldClass.__index = WorldClass
@@ -32,6 +46,7 @@ export type WorldData = {
 	light: Light.Light,
 	sun: Sun.Sun?, -- nil = no sun: the scene is lit by `light` as before
 	environment: Environment.Environment, -- ambient light, shadow quality, ambient occlusion (they apply when there is a sun)
+	skybox: Skybox.Skybox?, -- the sky: drawn behind the models and the sky light of world:bakeLightmaps (see skybox.luau); nil = no sky, the environment's ambient colour as sky light
 	objects: { Model.Model },
 }
 
@@ -105,9 +120,38 @@ function WorldClass.isBaked(self: World): boolean
 	return Shadows.isBaked(self)
 end
 
--- Frees the shadow maps of this world (otherwise they live as long as the renderer).
+-- Frees the shadow maps of this world (otherwise they live as long as the renderer). Also drops the lightmap, which hangs on the shadow context.
 function WorldClass.releaseShadows(self: World)
+	Lightmap.release(self)
 	Shadows.release(self)
+end
+
+-- Bakes the light (sun, sky, bounces) of the models with static = true into a lightmap atlas (see lightmap.luau for the options). Blocks until done. Returns (ok, message).
+function WorldClass.bakeLightmaps(self: World, renderer: any, options: Lightmap.Options?): (boolean, string?)
+	return Lightmap.bake(renderer, self, options)
+end
+
+-- The same as a job that you advance yourself: job:step(seconds) each frame until job.done (job.progress 0..1; job.ok, job.message at the end; job:cancel()).
+function WorldClass.startLightmapBake(self: World, renderer: any, options: Lightmap.Options?): Lightmap.Job
+	return Lightmap.start(renderer, self, options)
+end
+
+function WorldClass.unbakeLightmaps(self: World)
+	Lightmap.release(self)
+end
+
+function WorldClass.isLightmapBaked(self: World): boolean
+	return Lightmap.isBaked(self)
+end
+
+-- The nearest model hit by the ray from `position` to `position + direction` (see raycast.luau), or nil. raycastParams: a RaycastParams or a table with its fields.
+function WorldClass.raycast(self: World, position: vector, direction: vector, raycastParams: Raycast.RaycastParams?): Raycast.RaycastResult?
+	return Raycast.cast(self.objects, position, direction, raycastParams)
+end
+
+-- Builds what rays need for every model of the world now (a first ray at a big mesh takes a moment otherwise).
+function WorldClass.prepareRaycast(self: World)
+	Raycast.prepare(self.objects)
 end
 
 function WorldClass.clear(self: World)

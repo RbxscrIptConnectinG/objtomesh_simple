@@ -42,16 +42,16 @@ function methods:_makeSet(view: any, sampler: any): any
 	end)
 end
 
--- rgba: buffer of width*height*4 bytes (non-premultiplied RGBA8).
-function methods:createTexture(width: number, height: number, rgba: buffer): any
-	const size = width * height * 4
-	assert(buffer.len(rgba) >= size, "createTexture: rgba buffer too small")
+-- The texture of a pixel buffer in `format` (bytesPerPixel each, top row first); createTexture / createHdrTexture.
+function methods:_uploadTexture(width: number, height: number, data: buffer, format: number, bytesPerPixel: number, what: string): any
+	const size = width * height * bytesPerPixel
+	assert(buffer.len(data) >= size, what .. ": pixel buffer too small")
 	const L = self.L
 	const staging = self:_makeBuffer(size, C.BUFFER_TRANSFER_SRC, C.MEM_HOST_VISIBLE + C.MEM_HOST_COHERENT)
-	staging.mapped:write(0, rgba, 0, size)
+	staging.mapped:write(0, data, 0, size)
 
-	const img = self:_makeImage(width, height, C.FORMAT_R8G8B8A8_UNORM, C.IMAGE_TRANSFER_DST + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
-	const view = self:_makeView(img.image, C.FORMAT_R8G8B8A8_UNORM, C.ASPECT_COLOR)
+	const img = self:_makeImage(width, height, format, C.IMAGE_TRANSFER_DST + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
+	const view = self:_makeView(img.image, format, C.ASPECT_COLOR)
 
 	self:_oneTime(function(cb)
 		self:_barrier(cb, img.image, C.LAYOUT_UNDEFINED, C.LAYOUT_TRANSFER_DST, 0, C.ACCESS_TRANSFER_WRITE,
@@ -70,6 +70,17 @@ function methods:createTexture(width: number, height: number, rgba: buffer): any
 	const tex = setmetatable({ renderer = self, width = width, height = height, image = img, view = view, set = set }, Texture)
 	self.textures[tex] = true
 	return tex
+end
+
+-- rgba: buffer of width*height*4 bytes (non-premultiplied RGBA8).
+function methods:createTexture(width: number, height: number, rgba: buffer): any
+	return self:_uploadTexture(width, height, rgba, C.FORMAT_R8G8B8A8_UNORM, 4, "createTexture")
+end
+
+-- A high dynamic range texture: half = buffer of width*height*8 bytes, four 16-bit floats (IEEE half: r, g, b, a) per pixel, linear values that may be above 1.
+-- It samples with filtering like any texture (scene/skybox.luau uses it); updateTexture is for RGBA8 textures only.
+function methods:createHdrTexture(width: number, height: number, half: buffer): any
+	return self:_uploadTexture(width, height, half, C.FORMAT_R16G16B16A16_SFLOAT, 8, "createHdrTexture")
 end
 
 -- data: PNG or SVG file contents (string or buffer). PNG needs zune.serde.zlib.
@@ -161,14 +172,18 @@ function methods:createModel(mesh: any, meshOptions: any?): any
 	const data = buffer.create(size)
 	const source: buffer = mesh.vertices
 	const skin: buffer? = mesh.skin
+	const uv2: buffer? = mesh.uv2 -- lightmap uv (2 x f32 per vertex), see createLightmappedModel
 	for i = 0, count - 1 do
 		buffer.copy(data, i * MODEL_STRIDE, source, i * SOURCE_STRIDE, SOURCE_STRIDE)
 		if skin ~= nil then
 			buffer.copy(data, i * MODEL_STRIDE + SOURCE_STRIDE, skin, i * 8, 8)
 		end
+		if uv2 ~= nil then
+			buffer.copy(data, i * MODEL_STRIDE + SOURCE_STRIDE + 8, uv2, i * 8, 8)
+		end
 	end
-	local skeleton: any = nil
-	if mesh.bones ~= nil then
+	local skeleton: any = mesh.skeleton -- (a skeleton that exists already: createLightmappedModel shares it)
+	if skeleton == nil and mesh.bones ~= nil then
 		skeleton = skeletonLib.new(mesh.bones)
 	end
 	const lods = mesh.lods or { { first = 0, count = count } }
@@ -181,10 +196,30 @@ function methods:createModel(mesh: any, meshOptions: any?): any
 	b.mapped:write(0, data, 0, size)
 	const model = setmetatable({
 		renderer = self, buf = b, vertexCount = count, center = mesh.center, radius = mesh.radius,
+		cpu = source, -- the vertices as the mesh had them (32 bytes each: position, normal, uv): scene/raycast.luau reads them
+		cpuSkin = skin, -- (for createLightmappedModel)
 		lods = lods, lodCount = #lods, skeleton = skeleton,
 	}, Model)
 	self.models[model] = true
 	return model
+end
+
+--[[
+	A copy of `model` whose vertices also carry a second uv set for a lightmap (scene/lightmap.luau makes it for the static models of a baked scene). uv2: buffer of
+	model.vertexCount * 8 bytes (u, v as f32 per vertex, 0..1 over the atlas). The copy has its own vertex buffer (48 bytes per vertex, like every model), the same LODs and skeleton.
+	Draw it with a `shadow` argument that has `lightmap` (see shadows.luau); drawn without, it looks like the original.
+]]
+function methods:createLightmappedModel(model: any, uv2: buffer): any
+	if model.cpu == nil then
+		error("createLightmappedModel: the model has no CPU copy of its vertices", 2)
+	end
+	if buffer.len(uv2) < model.vertexCount * 8 then
+		error("createLightmappedModel: uv2 needs 8 bytes per vertex", 2)
+	end
+	return self:createModel({
+		vertexCount = model.vertexCount, vertices = model.cpu, skin = model.cpuSkin, uv2 = uv2, skeleton = model.skeleton,
+		center = model.center, radius = model.radius, lods = model.lods,
+	})
 end
 
 -- A new Pose (every bone in its bind pose) for a model with bones, see skeleton.luau.

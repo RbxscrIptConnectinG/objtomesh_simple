@@ -34,7 +34,8 @@
 	or was hidden: you get a warning, its old shadow stays in the baked map). Static models that exist but were never baked are shadowed dynamically too.
 	The baked map is kept per scene and renderer until world:unbake() / world:releaseShadows().
 
-	What baking does NOT do: it bakes shadows, not a lightmap (the meshes have no second UV set), so the sun / ambient lighting itself is still computed per pixel every frame.
+	What baking does NOT do: it bakes shadows, not light: the sun / ambient lighting itself is still computed per pixel every frame. For baked light (sun, sky and bounces in
+	a lightmap atlas) see lightmap.luau, world:bakeLightmaps(). The two work together: moving models still get the baked shadow map's shadows from the static ones.
 ]]
 
 const Model = require("./entities/model")
@@ -51,9 +52,18 @@ type State = { ctx: any?, renderer: any?, baked: BakedState?, warned: { [string]
 
 const module = {}
 
--- the shadow filter reaches (softness + 1) texels sideways; a surface tilted against the sun changes depth by about one texel size per texel (diagonals: 1.4x).
--- The shader scales this with tan(angle to the sun), so the bias follows the texel size and the filter width: no stripes at coarse resolutions or wide softness.
+-- Debug switches (the Bake panel has them): leave one of the two shadow maps out when shading, to see which of them makes a shadow. Not part of any option.
+module.debug = { dynamic = true, baked = true }
+
+-- the blur reaches about its standard deviation (0.7 x softness texels) sideways, plus the texel of the fetch; a surface tilted against the sun changes depth by about one texel
+-- size per texel (diagonals: 1.4x). The shader scales this with tan(angle to the sun), so the bias follows the texel size and the blur width: no stripes at coarse resolutions
+-- and, above all, no self-shadowing: a wide blur of a box also averages in its OTHER faces (nearer to the sun), which would shadow a face that looks at the sun, in patches
+-- that come and go with the angle. (A plane alone would not need it: the mean depth of a symmetric blur of a plane is its depth at the centre.)
 const SLOPE_SAFETY = 1.4
+
+const function reachOf(softness: number): number
+	return 1 + math.clamp(softness * 0.7, 0, 24)
+end
 
 const states: { [any]: State } = setmetatable({}, { __mode = "k" }) :: any
 
@@ -93,6 +103,11 @@ const function ensureContext(renderer: any, state: State, env: Environment.Envir
 		state.ctx:setSize(env.shadowSize)
 	end
 	return state.ctx
+end
+
+-- The shadow context of the scene (created on first use). nil when the renderer cannot do shadows. Used by lightmap.luau, which hangs the lightmap atlas on it.
+function module.context(renderer: any, sc: any): any?
+	return ensureContext(renderer, stateOf(sc), Environment.from(sc.environment))
 end
 
 -- World-space bounding sphere of a model (nil without a renderer model).
@@ -254,7 +269,7 @@ function module.bake(renderer: any, sc: any, options: { resolution: number?, tex
 		table.insert(casterList, { model = s.obj.model, matrix = Matrix.mul(f.matrix, s.world), alpha = alpha })
 		members[s.source] = { cframe = s.obj.cframe, size = s.obj.size, visible = s.obj.visible, alpha = alpha }
 	end
-	const used: number = ctx:bake(casterList, want)
+	const used: number = ctx:bake(casterList, want, Environment.from(sc.environment).bakedSoftness)
 	const texel = 2 * f.half / used -- world size of one texel
 	state.baked = { members = members, matrix = f.matrix, dz = f.dz, dir = dir, resolution = used, texel = texel }
 	state.warned = {} -- a fresh bake: warnings may be shown again
@@ -296,7 +311,7 @@ end
 	Per frame, called by render.luau when the scene has a sun: decides which models cast into the dynamic map, fits it, hands the casters and the sun data to the
 	shadow context. items: { { source, model = Model, world = Matrix, lod = number?, pose = Pose? } } (lod / pose: the level of detail and the pose the model is drawn with, so its shadow matches). Returns the frame data for shadowFor (nil: shadows are not available, no sun lighting).
 ]]
-function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }): Frame?
+function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }, camPos: vector?): Frame?
 	const env = Environment.from(sc.environment)
 	const state = stateOf(sc)
 	const ctx = ensureContext(renderer, state, env)
@@ -321,6 +336,9 @@ function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }): F
 		const spheres: { Sphere } = {}
 		const all: { Sphere } = {}
 		const dynamic: { any } = {}
+		const fades: { number } = {} -- per dynamic caster: 1 = full shadow, less = fading out with the distance
+		-- the range of the dynamic map around the camera (env.shadowDetail): casters beyond it are left out, the last quarter fades them out
+		const range = if camPos ~= nil and env.shadowDetail > 0 then ctx.dyn.size / (2 * env.shadowDetail) else math.huge
 		for _, item in items do
 			const obj: Model.Model = item.model
 			const sphere = module.sphere(obj)
@@ -336,12 +354,20 @@ function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }): F
 				elseif obj.static and baked ~= nil and casts(obj) then
 					warnOnce(state, "added", "a static model was added after world:bake(); it is shadowed dynamically until you bake again")
 				end
-				if obj.receiveShadow or casts(obj) then
+				local near = true
+				local fade = 1.0
+				if camPos ~= nil and range < math.huge then
+					const gap = vector.magnitude(sphere.center - camPos) - sphere.radius -- distance from the camera to the model's surface
+					near = gap < range * 1.5
+					fade = math.clamp((range - gap) / (0.25 * range), 0, 1)
+				end
+				if near and (obj.receiveShadow or casts(obj)) then
 					table.insert(all, sphere)
 				end
-				if casts(obj) and member == nil then
+				if casts(obj) and member == nil and fade > 0.04 then
 					table.insert(spheres, sphere)
 					table.insert(dynamic, item)
+					table.insert(fades, fade)
 				end
 			end
 		end
@@ -352,15 +378,27 @@ function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }): F
 			const f = fit(dir, spheres, all, 0, ctx.dyn.size)
 			dynVP = f.matrix
 			dynBias = env.bias / f.dz
-			dynSlope = SLOPE_SAFETY * (2 * f.half / ctx.dyn.size) / f.dz * (env.softness + 1) -- depth change over the filter's reach on a 45 degree slope
-			for _, item in dynamic do
-				table.insert(casters, { model = item.model.model, matrix = Matrix.mul(f.matrix, item.world), alpha = item.model:getAlpha(), lod = item.lod, pose = item.pose })
+			dynSlope = SLOPE_SAFETY * (2 * f.half / ctx.dyn.size) / f.dz * reachOf(env.softness) -- depth change over the blur's reach on a 45 degree slope
+			for index, item in dynamic do
+				table.insert(casters, { model = item.model.model, matrix = Matrix.mul(f.matrix, item.world), alpha = item.model:getAlpha() * fades[index], lod = item.lod, pose = item.pose })
 			end
 		end
 	end
 
 	const occlusion = env:occlusion()
-	const color, ambient = sun.color, env.ambient
+	const color = sun.color
+	local ambient = env.ambient
+	-- the hue of the ambient light of the moving models comes (partly) from the baked indirect light, so their shadows are tinted like the lightmap's: same brightness, other hue
+	const bounce = ctx.lightmapColor :: { number }?
+	if bounce ~= nil and env.lightmapTint > 0 then
+		const bakedLum = 0.2126 * bounce[1] + 0.7152 * bounce[2] + 0.0722 * bounce[3]
+		const wantLum = 0.2126 * ambient[1] + 0.7152 * ambient[2] + 0.0722 * ambient[3]
+		if bakedLum > 1e-4 then
+			const k = env.lightmapTint
+			const s = wantLum / bakedLum
+			ambient = { ambient[1] + (bounce[1] * s - ambient[1]) * k, ambient[2] + (bounce[2] * s - ambient[2]) * k, ambient[3] + (bounce[3] * s - ambient[3]) * k }
+		end
+	end
 	const light = sun.intensity * daylight
 	const night = env.nightAmbient + (1 - env.nightAmbient) * daylight
 	const ambientScale = night * env.ambientIntensity
@@ -372,29 +410,38 @@ function module.prepare(renderer: any, sc: any, sun: Sun.Sun, items: { any }): F
 		bias = dynBias,
 		bakedBias = if baked ~= nil then env.bias / baked.dz else env.bias,
 		slope = dynSlope,
-		bakedSlope = if baked ~= nil then SLOPE_SAFETY * baked.texel / baked.dz * (env.bakedSoftness + 1) else 0,
+		bakedSlope = if baked ~= nil then SLOPE_SAFETY * baked.texel / baked.dz * reachOf(env.bakedSoftness) else 0,
 		softness = env.softness,
 		bakedSoftness = env.bakedSoftness,
+		fill = env.shadowFill,
+		fillRadius = env.shadowFillRadius,
+		tint = env.shadowTint,
 		occlusionDirect = if occlusion ~= nil then occlusion.directLight else 0,
 	})
 	return {
 		ctx = ctx,
-		dynVP = dynVP,
-		bakedVP = if baked ~= nil and shadowing then baked.matrix else nil,
+		dynVP = if module.debug.dynamic then dynVP else nil,
+		bakedVP = if baked ~= nil and shadowing and module.debug.baked then baked.matrix else nil,
 	}
 end
 
 -- The `shadow` argument of renderer:drawModel for one model (world: its model -> world matrix). occlusion: the handle of Renderer:drawOcclusion when the model
--- is darkened by ambient occlusion (nil = it is not).
-function module.shadowFor(frame: Frame, obj: Model.Model, world: Matrix.Matrix, occlusion: any?): any
+-- is darkened by ambient occlusion (nil = it is not). lightmap: the scale of the lightmap atlas (lightmap.luau) when the model is drawn with its lightmapped copy:
+-- its sun and sky light then come from the atlas, which already holds the shadows of the static models, so only the dynamic map is read for it, UNLESS the atlas was baked
+-- with sunShadows = "Map" (ctx.sunFromMap): it holds the sun without shadows and the baked map shadows it, like every other model.
+function module.shadowFor(frame: Frame, obj: Model.Model, world: Matrix.Matrix, occlusion: any?, lightmap: number?): any
 	if not obj.receiveShadow then
-		return { ctx = frame.ctx, occlusion = occlusion } -- lit by the sun, no shadows on it
+		return { ctx = frame.ctx, occlusion = occlusion, lightmap = lightmap } -- lit by the sun, no shadows on it
 	end
 	return {
 		ctx = frame.ctx,
 		occlusion = occlusion,
+		lightmap = lightmap,
+		-- a model that is itself in the dynamic map gets no fill: its own faces, nearer to the sun, would darken the ones behind them in patches that come and go with the angle.
+		-- The fill is for what the moving models stand on and next to (the static, baked scenery)
+		noFill = casts(obj) and not (obj.static and frame.bakedVP ~= nil),
 		dyn = if frame.dynVP ~= nil then Matrix.mul(frame.dynVP, world) else nil,
-		baked = if frame.bakedVP ~= nil then Matrix.mul(frame.bakedVP, world) else nil,
+		baked = if frame.bakedVP ~= nil and (lightmap == nil or frame.ctx.sunFromMap == true) then Matrix.mul(frame.bakedVP, world) else nil,
 	}
 end
 

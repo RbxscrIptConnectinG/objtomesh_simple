@@ -146,7 +146,7 @@ const app = require("@self/app")
 
 export type AppOptions = app.AppOptions
 
-const ui: any = {
+const ui = {
 	Frame = widget.Frame,
 	Button = widget.Button,
 	Image = widget.Image,
@@ -159,7 +159,7 @@ const ui: any = {
 }
 
 -- The app hands this table out as `app.renderer.UIFW` (React looks element constructors up there), so it is passed in.
-function ui.createApp(opts: AppOptions?): any
+function ui.createApp(opts: AppOptions?)
 	return app.createApp(ui, opts)
 end
 

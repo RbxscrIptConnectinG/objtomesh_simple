@@ -161,7 +161,7 @@ function methods:_captureBounds(list: { any }, from: number, to: number): (numbe
 				x0, y0, x1, y1 = math.min(x0, px), math.min(y0, py), math.max(x1, px), math.max(y1, py)
 			end
 			add(x0, y0, x1, y1, cmd.clip)
-		elseif cmd.kind == "model" then
+		elseif cmd.kind == "model" or cmd.kind == "sky" then
 			add(cmd.rect[1], cmd.rect[2], cmd.rect[1] + cmd.rect[3], cmd.rect[2] + cmd.rect[4], cmd.clip)
 		elseif cmd.kind == "layer" then
 			const s = cmd.scissor

@@ -14,7 +14,21 @@
 	  shadows          false = lit by the sun but without shadows (default true)
 	  shadowStrength   0..1: how dark the shadows are (default 1)
 	  shadowSize       resolution (pixels per side) of the DYNAMIC shadow map, the one that follows moving objects (default 2048)
-	  softness         / bakedSoftness: edge softness of the dynamic / baked shadows in shadow-map texels (default 1.5 / 2); 0 = hard but pixelated edges
+	  softness         / bakedSoftness: edge softness of the dynamic / baked shadows (default 1.5 / 2). A real blur of the shadow map (a variance shadow map: standard deviation = 0.7 x the value, in shadow-map
+	                   texels, capped at 24 texels), so it stays smooth at any width, no ghost copies (a Gaussian up to 2.5 texels, a dual Kawase blur beyond that: fast at any width). 0 = hard but pixelated edges. The baked map is blurred once at bake time: rebake after changing bakedSoftness
+	  shadowFill       0..1: how much of the SKY and BOUNCE light a moving object takes away around its shadow (default 0.35). The sun shadow of a moving object only removes
+	                   the sun's share of the light; a real object also blocks part of the sky, so the shadow gets darker and gets a soft halo. Works on lightmapped
+	                   models (where only the sun's share was darkened before) and on the ordinary ones. 0 = off
+	  shadowFillRadius how wide that soft halo is, in dynamic shadow map texels (default 6)
+	  lightmapTint     0..1: the moving models take the HUE of their ambient light from the baked lightmap (default 1): the average colour of its sky + bounce light, i.e. what is left
+	                   where the sun is blocked, so their shadows are tinted like the baked ones (the warm bounce of a sunlit floor, the blue of the sky). The brightness stays the
+	                   one of `ambient`. Needs a baked lightmap; 0 = their ambient light keeps the colour of `ambient`
+	  shadowTint       0..1: the colour of the shadows follows the sun (default 0, off). Where the sun is blocked, the light that is not the sun's (sky, bounces, ambient) is pushed
+	                   toward the colour opposite to the sun's: a warm / orange sun gives cool bluish shadows, a white sun (the default colour) changes nothing, no sun (night)
+	                   changes nothing. 0 = off, 1 = fully the opposite colour. Works on lightmapped and ordinary models, with the baked and the dynamic shadows
+	  shadowDetail     texels of the dynamic shadow map per world unit that the shadows should have (default 12; 0 = no limit). Moving casters farther from the camera than
+	                   shadowSize / (2 * shadowDetail) world units are dropped from the dynamic map (the last quarter of that range fades them out), which keeps the map
+	                   fitted to what you see: sharp shadows near the camera, no huge coarse map when one caster is far away or when static models are shadowed dynamically
 	  bias             constant part of the shadow bias, in world units (default 0.03). On top of it the shader adds a part that follows the texel size, the filter
 	                   width (softness) and the angle between the surface and the sun, so coarse maps and wide softness need no tuning. Raise it when surfaces still
 	                   look speckled, lower it when shadows detach from their objects.
@@ -76,6 +90,11 @@ export type EnvironmentData = {
 	shadowSize: number,
 	softness: number,
 	bakedSoftness: number,
+	shadowFill: number,
+	shadowFillRadius: number,
+	shadowTint: number,
+	lightmapTint: number,
+	shadowDetail: number, -- 0 = no limit
 	bias: number,
 	lodDistance: number, -- 0 = no level of detail switching
 	ambientOcclusion: any, -- false | true | OcclusionOptions
@@ -92,6 +111,11 @@ export type EnvironmentOptions = {
 	shadowSize: number?,
 	softness: number?,
 	bakedSoftness: number?,
+	shadowFill: number?,
+	shadowFillRadius: number?,
+	shadowTint: number?,
+	lightmapTint: number?,
+	shadowDetail: number?,
 	bias: number?,
 	lodDistance: (number | boolean)?,
 	ambientOcclusion: (boolean | OcclusionOptions)?,
@@ -108,6 +132,11 @@ function EnvironmentClass.new(options: EnvironmentOptions?): Environment
 		shadowSize = o.shadowSize or 2048,
 		softness = o.softness or 1.5,
 		bakedSoftness = o.bakedSoftness or 2,
+		shadowFill = math.clamp(o.shadowFill or 0.35, 0, 1),
+		shadowFillRadius = math.clamp(o.shadowFillRadius or 6, 1, 32),
+		shadowTint = math.clamp(o.shadowTint or 0, 0, 1),
+		lightmapTint = math.clamp(o.lightmapTint or 1, 0, 1),
+		shadowDetail = math.max(o.shadowDetail or 12, 0),
 		bias = o.bias or 0.03,
 		lodDistance = if type(o.lodDistance) == "number" then math.max(o.lodDistance, 0) elseif o.lodDistance == false then 0 else 100,
 		ambientOcclusion = if o.ambientOcclusion == nil then false else o.ambientOcclusion,
@@ -128,7 +157,7 @@ function EnvironmentClass.from(value: any): Environment
 	return EnvironmentClass.new({
 		ambient = t.ambient, ambientIntensity = t.ambientIntensity, nightAmbient = t.nightAmbient,
 		shadows = t.shadows ~= false, shadowStrength = t.shadowStrength, shadowSize = t.shadowSize,
-		softness = t.softness, bakedSoftness = t.bakedSoftness, bias = t.bias, lodDistance = t.lodDistance, ambientOcclusion = t.ambientOcclusion,
+		softness = t.softness, bakedSoftness = t.bakedSoftness, shadowFill = t.shadowFill, shadowFillRadius = t.shadowFillRadius, shadowTint = t.shadowTint, lightmapTint = t.lightmapTint, shadowDetail = t.shadowDetail, bias = t.bias, lodDistance = t.lodDistance, ambientOcclusion = t.ambientOcclusion,
 	})
 end
 

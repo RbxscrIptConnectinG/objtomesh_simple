@@ -13,6 +13,7 @@
 	scene.environment (entities/environment.luau) sets the ambient light, the shadow quality and the ambient occlusion, which darkens the ambient light of the opaque
 	models (Renderer:drawOcclusion, drawn before the models). It also sets the level of detail: environment.lodDistance (see environment.luau) picks LOD 0, 1, 2 ... of a model
 	by its distance from the camera (a model's own `lod` field overrides it); a model's `pose` moves its bones (renderer/skeleton.luau).
+	scene.skybox (skybox.luau) is drawn first, behind the models (Renderer:drawSky).
 ]]
 
 const Camera = require("./entities/camera")
@@ -22,6 +23,8 @@ const Sun = require("./entities/sun")
 const Environment = require("./entities/environment")
 const Matrix = require("./matrix")
 const Shadows = require("./shadows")
+const Lightmap = require("./lightmap")
+const Skybox = require("./skybox")
 
 -- Callbacks the UI hands to render(): they know how to resolve textures, interpolation names and so on.
 export type RenderHooks = {
@@ -48,6 +51,7 @@ type DrawItem = {
 	lod: number, -- level of detail, 0 = the best
 	pose: any?, -- the Pose of a skinned model
 	detail: { lod: number, pose: any? }, -- the same, as the argument of drawModel / drawHighlight
+	lightmapModel: any?, -- the renderer model copy with the lightmap uv set (the model is baked, see lightmap.luau); drawn instead of `model.model`
 	label: string, -- the layer name in a screenshot
 	key: number, -- identifies the model in a screenshot (renderer/capture.luau)
 }
@@ -158,7 +162,7 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 				table.insert(all, item)
 			end
 		end
-		const frame = Shadows.prepare(renderer, sc, sun, all)
+		const frame = Shadows.prepare(renderer, sc, sun, all, camPos)
 		if frame ~= nil then
 			-- ambient occlusion of the opaque models (before any model is drawn: it is an offscreen image the model shaders read)
 			local occlusion: any = nil
@@ -179,7 +183,12 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 				opaque[item] = true
 			end
 			for _, item in all do
-				item.shadow = Shadows.shadowFor(frame, item.model, item.world, if opaque[item] then occlusion else nil)
+				const baked, scale = Lightmap.lookup(sc, item.source, item.model, renderer)
+				if baked ~= nil then
+					item.lightmapModel = baked
+					item.detail = { lod = 0, pose = item.pose } -- the copy has the uv set for LOD 0
+				end
+				item.shadow = Shadows.shadowFor(frame, item.model, item.world, if opaque[item] then occlusion else nil, scale)
 			end
 		end
 	end
@@ -197,7 +206,7 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 		const texture = hooks.texture(obj.texture)
 		const interp = if obj.interpolation ~= nil then hooks.interpolation(obj.interpolation) else hooks.defaultInterpolation
 		renderer:drawModel(
-			obj.model, x, y, w, h, item.mvp, item.light, item.color, texture, obj.doubleSided,
+			item.lightmapModel or obj.model, x, y, w, h, item.mvp, item.light, item.color, texture, obj.doubleSided,
 			interp, hooks.method(obj.transparencyMethod), nil, clear, hooks.material(item.source, item.camera), item.shadow, pass, item.detail
 		)
 		if pass == nil then
@@ -205,6 +214,11 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 		end
 	end
 
+	-- 0. the sky, behind everything (scene.skybox, see skybox.luau; the models reset the depth only, so it stays)
+	const skybox: any = sc.skybox
+	if skybox ~= nil and Skybox.isSkybox(skybox) then
+		(skybox :: Skybox.Skybox):draw(renderer, x, y, w, h, camCf, camera.fov)
+	end
 	-- 1. opaque models without shaders share the depth buffer
 	local first = true
 	for _, item in plain do

@@ -4,7 +4,12 @@
 	A SHADOW CONTEXT (renderer:createShadowContext) belongs to one scene and owns
 	  * the DYNAMIC map: redrawn at the start of every frame from the casters the scene hands over (ctx:setFrame), and
 	  * the BAKED map: drawn once by ctx:bake(casters, resolution) and then only read; its resolution is chosen per bake.
-	Both are plain depth images; the model shaders compare against them (shaders/shadow.glsl, material.glsl) and take the darker result.
+	Each map is drawn as depth first (the depth pass), then turned into a BLURRED image that the model shaders read: a VARIANCE shadow map. shadow_cov.frag makes the moments
+	(coverage, coverage * depth, coverage * depth^2) of it (32 bit floats), which are blurred (shadow_blur.frag: a Gaussian in two passes for small widths, shadow_kawase.frag:
+	the dual Kawase blur for wide ones), so `softness` is a real blur that stays smooth at any width. The shader divides to get the mean depth and the variance of the surfaces
+	around a point and estimates, with Chebyshev's inequality, how large a share of them lies in front of the point: that is the soft shadow (shaders/material.glsl); the
+	darker of the dynamic and the baked result wins. The dynamic map is blurred again every frame; the baked one once, at bake time, and then only the blurred image is kept.
+	The dynamic map also gets a second, wider blur (the `fill`, see ctx:setFrame), kept in the first image of its wide Kawase chain.
 	Translucent casters (Caster.alpha < 1) write their depth into only a share of the texels (shaders/shadow.frag: ordered pattern by opacity); the shadow filter averages
 	that, so their shadow is lighter in proportion to their transparency, and shadows of translucent models over each other add up like transmittance.
 
@@ -41,7 +46,7 @@ Context.__index = Context
 -- Objects created with the renderer
 --------------------------------------------------------------------------
 
--- Descriptor set layout (set 5: 0 = per-draw block, 1 = dynamic map, 2 = baked map), its pool and the uniform buffer. Before _createPipelines.
+-- Descriptor set layout (set 5: 0 = per-draw block, 1 = dynamic map, 2 = baked map, 3 = the lightmap atlas), its pool and the uniform buffer. Before _createPipelines.
 function methods:_createShadowObjects()
 	ffi.scope(function(a)
 		const both = C.SHADER_VERTEX + C.SHADER_FRAGMENT
@@ -49,14 +54,16 @@ function methods:_createShadowObjects()
 			{ binding = 0, descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, descriptorCount = 1, stageFlags = both },
 			{ binding = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
 			{ binding = 2, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
+			{ binding = 3, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
+			{ binding = 4, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = 1, stageFlags = both },
 		}, a)
 		self.shadowDsl = self:_create("vkCreateDescriptorSetLayout", vk.new("VkDescriptorSetLayoutCreateInfo", {
-			sType = C.ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, bindingCount = 3, pBindings = bindings,
+			sType = C.ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, bindingCount = 5, pBindings = bindings,
 		}, a))
 		const sets = MAX_CONTEXTS + 1 -- + the null set
 		const sizes = vk.newArray("VkDescriptorPoolSize", {
 			{ type = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, descriptorCount = sets },
-			{ type = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = sets * 2 },
+			{ type = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, descriptorCount = sets * 4 },
 		}, a)
 		self.shadowPool = self:_create("vkCreateDescriptorPool", vk.new("VkDescriptorPoolCreateInfo", {
 			sType = C.ST_DESCRIPTOR_POOL_CREATE_INFO, flags = C.DESCRIPTOR_POOL_FREE_SET, maxSets = sets, poolSizeCount = 2, pPoolSizes = sizes,
@@ -173,7 +180,7 @@ function methods:_initShadowNull()
 		}, a), self.out), "vkAllocateDescriptorSets (shadow)")
 		self.shadowNullSet = self.out:readptr(0)
 	end)
-	self:_writeShadowSet(self.shadowNullSet, self.white.view, self.white.view)
+	self:_writeShadowSet(self.shadowNullSet, self.white.view, self.white.view, self.white.view, self.white.view)
 	-- entry 0 of every frame region stays zero for good (the draws of a frame use entries 1..)
 	const zero = buffer.create(SHADOW_BLOCK)
 	for f = 0, FRAMES - 1 do
@@ -181,17 +188,21 @@ function methods:_initShadowNull()
 	end
 end
 
-function methods:_writeShadowSet(set: any, dynView: any, bakedView: any)
+function methods:_writeShadowSet(set: any, dynView: any, bakedView: any, lightmapView: any, fillView: any)
 	ffi.scope(function(a)
 		const bufInfo = vk.new("VkDescriptorBufferInfo", { buffer = self.shadowUbo.buffer, offset = 0, range = SHADOW_BLOCK }, a)
-		const dynInfo = vk.new("VkDescriptorImageInfo", { sampler = self.samplerNearest, imageView = dynView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a)
-		const bakedInfo = vk.new("VkDescriptorImageInfo", { sampler = self.samplerNearest, imageView = bakedView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a)
+		const dynInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = dynView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a) -- the blurred maps: filtered
+		const bakedInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = bakedView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a)
+		const lightmapInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = lightmapView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a) -- filtered: it is a picture of light
+		const fillInfo = vk.new("VkDescriptorImageInfo", { sampler = self.sampler, imageView = fillView, imageLayout = C.LAYOUT_SHADER_READ_ONLY }, a) -- the wide blur of the dynamic map
 		const writes = vk.newArray("VkWriteDescriptorSet", {
 			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 0, descriptorCount = 1, descriptorType = C.DESCRIPTOR_UNIFORM_BUFFER_DYNAMIC, pBufferInfo = bufInfo },
 			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 1, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = dynInfo },
 			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 2, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = bakedInfo },
+			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 3, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = lightmapInfo },
+			{ sType = C.ST_WRITE_DESCRIPTOR_SET, dstSet = set, dstBinding = 4, descriptorCount = 1, descriptorType = C.DESCRIPTOR_COMBINED_IMAGE_SAMPLER, pImageInfo = fillInfo },
 		}, a)
-		self.L.vkUpdateDescriptorSets(self.dev, 3, writes, 0, nil)
+		self.L.vkUpdateDescriptorSets(self.dev, 5, writes, 0, nil)
 	end)
 end
 
@@ -200,6 +211,13 @@ function methods:_destroyShadows()
 		ctx:destroy()
 	end
 	const L, dev = self.L, self.dev
+	if self.shadowBlurPass ~= nil then
+		L.vkDestroyPipeline(dev, self.shadowCovPipeline, nil)
+		L.vkDestroyPipeline(dev, self.shadowBlurPipeline, nil)
+		L.vkDestroyPipeline(dev, self.shadowKawasePipeline, nil)
+		L.vkDestroyPipelineLayout(dev, self.shadowBlurLayout, nil)
+		L.vkDestroyRenderPass(dev, self.shadowBlurPass, nil)
+	end
 	L.vkDestroyPipeline(dev, self.shadowPipeline, nil)
 	L.vkDestroyPipeline(dev, self.shadowPipelineAlpha, nil)
 	L.vkDestroyPipelineLayout(dev, self.shadowLayout, nil)
@@ -222,32 +240,102 @@ function methods:_clampShadowSize(size: number?): number
 	return math.clamp(math.floor(size or DEFAULT_SIZE), 64, self.maxShadowDim)
 end
 
-function methods:_makeShadowMap(size: number): any
+-- A colour image the blur passes draw into and read: { image, view, fb } (the blurred shadow map and its ping-pong partner).
+function methods:_makeBlurTarget(size: number): any
+	const format = self.shadowBlurFormat
+	const image = self:_makeImage(size, size, format, C.IMAGE_COLOR_ATTACHMENT + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
+	const view = self:_makeView(image.image, format, C.ASPECT_COLOR)
+	const fb = ffi.scope(function(a)
+		return self:_create("vkCreateFramebuffer", vk.new("VkFramebufferCreateInfo", {
+			sType = C.ST_FRAMEBUFFER_CREATE_INFO, renderPass = self.shadowBlurPass, attachmentCount = 1,
+			pAttachments = vk.ptrArray({ view }, a), width = size, height = size, layers = 1,
+		}, a))
+	end)
+	return { image = image, view = view, fb = fb }
+end
+
+function methods:_destroyBlurTarget(target: any)
+	const L, dev = self.L, self.dev
+	L.vkDestroyFramebuffer(dev, target.fb, nil)
+	L.vkDestroyImageView(dev, target.view, nil)
+	L.vkDestroyImage(dev, target.image.image, nil)
+	L.vkFreeMemory(dev, target.image.memory, nil)
+end
+
+-- One level of a dual Kawase chain: an image half the size of the level before (size >> level), with the set to read it through.
+function methods:_makeChainLevel(size: number): any
+	const target = self:_makeBlurTarget(size)
+	return { size = size, target = target, set = self:_makeSet(target.view, self.sampler) }
+end
+
+function methods:_destroyChain(chain: { any })
+	const L, dev = self.L, self.dev
+	for _, level in chain do
+		ffi.scope(function(a)
+			L.vkFreeDescriptorSets(dev, self.descPool, 1, vk.ptrArray({ level.set }, a))
+		end)
+		self:_destroyBlurTarget(level.target)
+	end
+	table.clear(chain)
+end
+
+-- A shadow map: { size, image, view, fb } = the depth image the depth pass draws, { a } = the blurred image the model shaders read, { b } = the partner of the blur passes
+-- and the three descriptor sets the blur passes read through ({ depthSet, setA, setB }); { narrow, wide } = the chains of smaller images of the dual Kawase blurs (made when needed; the dynamic map's wide chain
+-- always has its first image, the model shaders read the fill from it).
+function methods:_makeShadowMap(size: number, withFill: boolean): any
 	if self.shadowFormat == 0 then
 		error("renderer: no depth format that can be sampled - shadows are not available on this device", 3)
 	end
+	self:_shadowBlurObjects()
 	const image = self:_makeImage(size, size, self.shadowFormat, C.IMAGE_DEPTH_ATTACHMENT + C.IMAGE_SAMPLED, C.MEM_DEVICE_LOCAL)
 	const view = self:_makeView(image.image, self.shadowFormat, C.ASPECT_DEPTH)
-	return ffi.scope(function(a)
-		const fb = self:_create("vkCreateFramebuffer", vk.new("VkFramebufferCreateInfo", {
+	const fb = ffi.scope(function(a)
+		return self:_create("vkCreateFramebuffer", vk.new("VkFramebufferCreateInfo", {
 			sType = C.ST_FRAMEBUFFER_CREATE_INFO, renderPass = self.shadowPass, attachmentCount = 1,
 			pAttachments = vk.ptrArray({ view }, a), width = size, height = size, layers = 1,
 		}, a))
-		return { size = size, image = image, view = view, fb = fb }
 	end)
+	const a = self:_makeBlurTarget(size)
+	const b = self:_makeBlurTarget(size)
+	return {
+		size = size, image = image, view = view, fb = fb, a = a, b = b, narrow = {}, wide = if withFill then { self:_makeChainLevel(math.max(size // 2, 1)) } else {},
+		depthSet = self:_makeSet(view, self.samplerNearest), setA = self:_makeSet(a.view, self.sampler), setB = self:_makeSet(b.view, self.sampler),
+	}
+end
+
+-- A baked map is never drawn again: free the depth image and the partner of the blur, keep the blurred image (a) only.
+function methods:_trimShadowMap(map: any)
+	const L, dev = self.L, self.dev
+	ffi.scope(function(a)
+		L.vkFreeDescriptorSets(dev, self.descPool, 1, vk.ptrArray({ map.depthSet }, a))
+		L.vkFreeDescriptorSets(dev, self.descPool, 1, vk.ptrArray({ map.setB }, a))
+	end)
+	self:_destroyBlurTarget(map.b)
+	self:_destroyChain(map.narrow)
+	self:_destroyChain(map.wide)
+	L.vkDestroyFramebuffer(dev, map.fb, nil)
+	L.vkDestroyImageView(dev, map.view, nil)
+	L.vkDestroyImage(dev, map.image.image, nil)
+	L.vkFreeMemory(dev, map.image.memory, nil)
+	map.b, map.depthSet, map.setB, map.fb, map.view, map.image = nil, nil, nil, nil, nil, nil
+	map.trimmed = true
 end
 
 -- (the device must be idle or the map unused by pending work)
 function methods:_destroyShadowMap(map: any)
 	const L, dev = self.L, self.dev
-	L.vkDestroyFramebuffer(dev, map.fb, nil)
-	L.vkDestroyImageView(dev, map.view, nil)
-	L.vkDestroyImage(dev, map.image.image, nil)
-	L.vkFreeMemory(dev, map.image.memory, nil)
+	if not map.trimmed then
+		self:_trimShadowMap(map)
+	end
+	ffi.scope(function(a)
+		L.vkFreeDescriptorSets(dev, self.descPool, 1, vk.ptrArray({ map.setA }, a))
+	end)
+	self:_destroyBlurTarget(map.a)
 end
 
--- Records the depth pass of one map: every caster drawn with its own object -> clip matrix.
-function methods:_recordShadowPass(cb: any, map: any, casters: { Caster })
+-- Records the depth pass of one map: every caster drawn with its own object -> clip matrix, then the blur passes. sigma = standard deviation of the Gaussian in texels
+-- (0 = hard), wide = the same for the second, wider blur (0 = none).
+function methods:_recordShadowPass(cb: any, map: any, casters: { Caster }, sigma: number, wide: number)
 	const L = self.L
 	vk.set(self.shadowBegin, "VkRenderPassBeginInfo", { framebuffer = map.fb, width = map.size, height = map.size })
 	L.vkCmdBeginRenderPass(cb, self.shadowBegin, 0)
@@ -287,13 +375,95 @@ function methods:_recordShadowPass(cb: any, map: any, casters: { Caster })
 		L.vkCmdDraw(cb, count or caster.model.vertexCount, 1, first or 0, 0)
 	end
 	L.vkCmdEndRenderPass(cb)
+	self:_recordShadowBlur(cb, map, sigma, wide)
+end
+
+-- Gaussian blurs up to this standard deviation (texels); wider ones (and the wide "fill" blur) use the dual Kawase blur, whose cost hardly grows with the width
+const KAWASE_FROM = 2.5
+
+-- The levels and the offset of a dual Kawase blur with standard deviation `sigma` (texels of the full size map). Measured as a sum of the variances of its steps:
+-- about o^2 * (0.181 * 4^(levels + 1) - 2.39) with o = the offset (the last step up is a bilinear read, so it is one step short). The offset stays within 0.5 .. 1.5 where possible.
+function methods:_kawaseShape(size: number, sigma: number): (number, number)
+	const most = math.clamp(math.floor(math.log(size / 8, 2)), 1, 5)
+	local levels = 1
+	while levels < most and 2.25 * (0.181 * 4 ^ (levels + 1) - 2.39) < sigma * sigma do
+		levels += 1
+	end
+	const base = math.max(0.181 * 4 ^ (levels + 1) - 2.39, 0.25)
+	return levels, math.clamp(sigma / math.sqrt(base), 0.5, 2)
+end
+
+-- Draws one full screen triangle into `target` (size x size) with `pipeline`, reading set0. a, b, c, d = the first four push constants.
+function methods:_blurPass(cb: any, target: any, size: number, pipeline: any, set0: any, a: number, b: number, c: number, d: number)
+	const L = self.L
+	const begin = self.shadowBlurBegin
+	const pc = self.shadowBlurPC :: buffer
+	vk.set(begin, "VkRenderPassBeginInfo", { framebuffer = target.fb, width = size, height = size })
+	L.vkCmdBeginRenderPass(cb, begin, 0)
+	self:_setViewport(cb, 0, 0, size, size)
+	self:_setScissor(cb, 0, 0, size, size)
+	L.vkCmdBindPipeline(cb, 0, pipeline)
+	buffer.writef32(pc, 0, a)
+	buffer.writef32(pc, 4, b)
+	buffer.writef32(pc, 8, c)
+	buffer.writef32(pc, 12, d)
+	buffer.writef32(pc, 16, 1 / size)
+	buffer.writef32(pc, 20, 1 / size)
+	L.vkCmdPushConstants(cb, self.shadowBlurLayout, C.SHADER_FRAGMENT, 0, 32, pc)
+	self.setArr:writeptr(0, set0)
+	L.vkCmdBindDescriptorSets(cb, 0, self.shadowBlurLayout, 0, 1, self.setArr, 0, nil)
+	L.vkCmdDraw(cb, 3, 1, 0, 0)
+	L.vkCmdEndRenderPass(cb)
+end
+
+-- Blurs map.a with the dual Kawase blur into the chain (down to `levels` smaller images, then back up to the first): returns the set of the blurred half size image.
+function methods:_kawaseBlur(cb: any, map: any, chain: { any }, sigma: number): any
+	const size = map.size
+	const levels, offset = self:_kawaseShape(size, sigma)
+	for k = #chain + 1, levels do
+		table.insert(chain, self:_makeChainLevel(math.max(size // 2 ^ k, 1)))
+	end
+	local srcSet, srcSize = map.setA, size
+	for k = 1, levels do
+		const level = chain[k]
+		self:_blurPass(cb, level.target, level.size, self.shadowKawasePipeline, srcSet, 1 / srcSize, offset, 0, 0)
+		srcSet, srcSize = level.set, level.size
+	end
+	for k = levels - 1, 1, -1 do
+		const level, from = chain[k], chain[k + 1]
+		self:_blurPass(cb, level.target, level.size, self.shadowKawasePipeline, from.set, 1 / from.size, offset, 1, 0)
+	end
+	return chain[1].set
+end
+
+-- depth -> the moments (shadow_cov.frag) into map.a, then the blurs. `sigma` (rg, ba of the shader = the shadow): a Gaussian (horizontal map.a -> map.b, vertical map.b -> map.a) or,
+-- for a wide one, the dual Kawase chain and a bilinear read back to full size. `wide` (the fill): the Kawase chain of the dynamic map, its first image is read by the model shaders.
+-- The wide chain goes first: it reads map.a before the blur above overwrites it.
+function methods:_recordShadowBlur(cb: any, map: any, sigma: number, wide: number)
+	const size = map.size
+	self:_blurPass(cb, map.a, size, self.shadowCovPipeline, map.depthSet, 0, 0, 0, 0)
+	if wide > 0.01 and #map.wide > 0 then
+		self:_kawaseBlur(cb, map, map.wide, wide)
+	end
+	if sigma > KAWASE_FROM then
+		const narrowSet = self:_kawaseBlur(cb, map, map.narrow, sigma)
+		self:_blurPass(cb, map.a, size, self.shadowBlurPipeline, narrowSet, 0, 0, 0, 0)
+	elseif sigma > 0.01 then
+		self:_blurPass(cb, map.b, size, self.shadowBlurPipeline, map.setA, 1 / size, 0, sigma, 0)
+		self:_blurPass(cb, map.a, size, self.shadowBlurPipeline, map.setB, 0, 1 / size, sigma, 0)
+	end
+end
+
+-- the standard deviation (texels) of the blur of a map for a `softness` setting: softness 1.5 comes out close to the old 3x3 filter's look
+function methods:_shadowSigma(softness: number): number
+	return math.clamp(softness * 0.7, 0, 24)
 end
 
 -- endFrame, before every other pass: redraws the dynamic map of every context that was given casters this frame.
 function methods:_renderShadows(cb: any)
 	for _, ctx in self.shadowCtxs do
 		if ctx.frameId == self.shadowFrame and #ctx.casters > 0 then
-			self:_recordShadowPass(cb, ctx.dyn, ctx.casters)
+			self:_recordShadowPass(cb, ctx.dyn, ctx.casters, self:_shadowSigma(ctx.params.softness), self:_shadowSigma(ctx.params.fillRadius) * (if ctx.params.fill > 0 then 1 else 0))
 		end
 	end
 end
@@ -321,11 +491,18 @@ function methods:_shadowEntry(shadow: any): number?
 		buffer.writef32(buf, 212, 1 / self.width)
 		buffer.writef32(buf, 216, 1 / self.height)
 	end
+	if shadow.noFill == true then
+		flags += 32 -- no shadow fill on this draw (shaders/material.glsl shadowFill)
+	end
 	if dyn ~= nil then
 		flags += 1
 		for i = 1, 16 do
 			buffer.writef32(buf, (i - 1) * 4, dyn[i])
 		end
+	end
+	if shadow.lightmap ~= nil and ctx.lightmap ~= nil then
+		flags += 16 -- lit by the lightmap atlas (shaders/material.glsl): the colour is read at the second uv set
+		buffer.writef32(buf, 224, shadow.lightmap) -- the atlas stores sqrt(light / scale)
 	end
 	if baked ~= nil and ctx.baked ~= nil then
 		flags += 2
@@ -347,6 +524,9 @@ function methods:_shadowEntry(shadow: any): number?
 	buffer.writef32(buf, 176, p.softness)
 	buffer.writef32(buf, 180, p.bakedSoftness)
 	buffer.writef32(buf, 184, p.bakedBias)
+	buffer.writef32(buf, 188, p.fill)
+	buffer.writef32(buf, 228, p.fillRadius)
+	buffer.writef32(buf, 232, p.tint)
 	buffer.writef32(buf, 192, p.slope)
 	buffer.writef32(buf, 196, p.bakedSlope)
 	const offset = ((self.frame - 1) * SHADOW_DRAWS + self.shadowCount) * SHADOW_STRIDE
@@ -374,7 +554,10 @@ end
 	  ctx:bake(casters, resolution?)  draws the baked map ONCE (resolution default: the dynamic size, clamped to the device limit); returns the size used
 	  ctx:clearBaked()                drops the baked map
 	  ctx:destroy()
-	drawModel(..., shadow) with shadow = { ctx = ctx, dyn = matrix?, baked = matrix?, occlusion = handle? } lights the draw by the sun and shadows it (occlusion: the handle of drawOcclusion).
+	  ctx:setLightmap(texture?, sunFromMap?, indirectColor?) the baked light atlas (see scene/lightmap.luau); sunFromMap = it holds the sun without shadows,
+	                                  indirectColor = { r, g, b } the average colour of its sky + bounce light
+	drawModel(..., shadow) with shadow = { ctx = ctx, dyn = matrix?, baked = matrix?, occlusion = handle?, lightmap = number? } lights the draw by the sun and shadows it (occlusion: the handle of drawOcclusion).
+	lightmap = the scale of the atlas: the model (made by createLightmappedModel) is lit by the atlas instead of the sun and the ambient light; only the dynamic shadow map still darkens the sun's share of it.
 ]]
 function methods:createShadowContext(options: { size: number? }?): any
 	if #self.shadowCtxs >= MAX_CONTEXTS then
@@ -383,9 +566,9 @@ function methods:createShadowContext(options: { size: number? }?): any
 	const size = self:_clampShadowSize(if options ~= nil then options.size else nil)
 	const ctx = setmetatable({
 		renderer = self, casters = {}, frameId = -1,
-		params = { occlusionDirect = 0, sun = { 1, 1, 1 }, strength = 1, ambient = { 0.3, 0.3, 0.3 }, bias = 0.002, bakedBias = 0.002, slope = 0, bakedSlope = 0, softness = 1.5, bakedSoftness = 2 },
+		params = { occlusionDirect = 0, sun = { 1, 1, 1 }, strength = 1, ambient = { 0.3, 0.3, 0.3 }, bias = 0.002, bakedBias = 0.002, slope = 0, bakedSlope = 0, softness = 1.5, bakedSoftness = 2, fill = 0, fillRadius = 6, tint = 0 },
 	}, Context)
-	ctx.dyn = self:_makeShadowMap(size)
+	ctx.dyn = self:_makeShadowMap(size, true)
 	ffi.scope(function(a)
 		vk.check(self.L.vkAllocateDescriptorSets(self.dev, vk.new("VkDescriptorSetAllocateInfo", {
 			sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO, descriptorPool = self.shadowPool, descriptorSetCount = 1,
@@ -400,7 +583,20 @@ end
 
 function Context:_writeSet()
 	const r = self.renderer
-	r:_writeShadowSet(self.set, self.dyn.view, if self.baked ~= nil then self.baked.view else r.white.view)
+	r:_writeShadowSet(self.set, self.dyn.a.view, if self.baked ~= nil then self.baked.a.view else r.white.view, if self.lightmap ~= nil then self.lightmap.view else r.white.view, self.dyn.wide[1].target.view)
+end
+
+--[[
+	ctx:setLightmap(texture?) - the lightmap atlas of the scene (a texture of renderer:createTexture: RGB = sqrt(light / scale), A = the share of the light that comes from the sun),
+	or nil to drop it. The context does not own the texture (scene/lightmap.luau destroys it). Draws use it when their `shadow` has `lightmap = scale`.
+]]
+function Context:setLightmap(texture: any?, sunFromMap: boolean?, indirectColor: { number }?)
+	const r = self.renderer
+	r.L.vkDeviceWaitIdle(r.dev)
+	self.lightmap = texture
+	self.lightmapColor = if texture ~= nil then indirectColor else nil -- the average colour of the light in the shadows of the atlas (scene/shadows.luau gives it to the moving models)
+	self.sunFromMap = texture ~= nil and sunFromMap == true -- the atlas holds the sun WITHOUT shadows: the baked map shadows the lightmapped models too (scene/shadows.luau shadowFor)
+	self:_writeSet()
 end
 
 function Context:setFrame(frame: { [string]: any })
@@ -410,6 +606,7 @@ function Context:setFrame(frame: { [string]: any })
 	p.bias, p.bakedBias = frame.bias or p.bias, frame.bakedBias or p.bakedBias
 	p.slope, p.bakedSlope = frame.slope or p.slope, frame.bakedSlope or p.bakedSlope
 	p.softness, p.bakedSoftness = frame.softness or p.softness, frame.bakedSoftness or p.bakedSoftness
+	p.fill, p.fillRadius, p.tint = frame.fill or p.fill, frame.fillRadius or p.fillRadius, frame.tint or p.tint
 	p.occlusionDirect = frame.occlusionDirect or p.occlusionDirect
 	if self.frameId ~= r.shadowFrame then -- the same scene shown twice in one frame needs its map only once
 		self.frameId = r.shadowFrame
@@ -425,12 +622,12 @@ function Context:setSize(size: number)
 	end
 	r.L.vkDeviceWaitIdle(r.dev)
 	r:_destroyShadowMap(self.dyn)
-	self.dyn = r:_makeShadowMap(n)
+	self.dyn = r:_makeShadowMap(n, true)
 	self:_writeSet()
 end
 
 -- Renders `casters` into a fresh baked map and keeps it until clearBaked / the next bake. Waits for the GPU, so call it at load time, not every frame.
-function Context:bake(casters: { Caster }, resolution: number?): number
+function Context:bake(casters: { Caster }, resolution: number?, softness: number?): number
 	const r = self.renderer
 	const n = r:_clampShadowSize(resolution or self.dyn.size)
 	r.L.vkDeviceWaitIdle(r.dev)
@@ -438,10 +635,11 @@ function Context:bake(casters: { Caster }, resolution: number?): number
 		r:_destroyShadowMap(self.baked)
 		self.baked = nil
 	end
-	self.baked = r:_makeShadowMap(n)
+	self.baked = r:_makeShadowMap(n, false)
 	r:_oneTime(function(cb)
-		r:_recordShadowPass(cb, self.baked, casters)
+		r:_recordShadowPass(cb, self.baked, casters, r:_shadowSigma(softness or self.params.bakedSoftness), 0)
 	end)
+	r:_trimShadowMap(self.baked) -- only the blurred image is read from now on
 	self:_writeSet()
 	return n
 end

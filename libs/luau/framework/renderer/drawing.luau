@@ -222,6 +222,32 @@ function methods:drawModel(model: any, x: number, y: number, w: number, h: numbe
 	end
 end
 
+--[[
+	Draws a skybox behind everything that comes after it, into the pixel rect (x, y, w, h): call it before the drawModel calls of the view (they reset only the depth).
+	atlas: the HDR texture of a Skybox (Skybox:upload(renderer), renderer:createHdrTexture) with the six faces (see shaders/sky.frag).
+	o: { right = {x, y, z}, up = {x, y, z}, forward = {x, y, z} (the camera's axes, unit vectors, in the space of the sky), tanHalfY = number (tan of half the vertical field of view),
+	     exposure = number? (1), tonemap = 0 | 1 | 2? (0 clamp, 1 Reinhard, 2 ACES), faceSize = number (texels of a face side) }
+]]
+function methods:drawSky(atlas: any, x: number, y: number, w: number, h: number, o: any)
+	self:_skyPipeline() -- (made now, not while the frame is replayed)
+	const pc = buffer.create(64)
+	const aspect = w / math.max(h, 1)
+	const tanY = o.tanHalfY
+	for i = 1, 3 do
+		buffer.writef32(pc, (i - 1) * 4, o.right[i])
+		buffer.writef32(pc, 16 + (i - 1) * 4, o.up[i])
+		buffer.writef32(pc, 32 + (i - 1) * 4, o.forward[i])
+	end
+	buffer.writef32(pc, 12, tanY * aspect)
+	buffer.writef32(pc, 28, tanY)
+	buffer.writef32(pc, 44, o.exposure or 1)
+	buffer.writef32(pc, 48, o.tonemap or 0)
+	buffer.writef32(pc, 52, 0.5 / math.max(o.faceSize or 1, 1))
+	buffer.writef32(pc, 56, 1 / 2.2)
+	table.insert(self.cmds, { kind = "sky", rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = atlas })
+	self.cur = nil
+end
+
 -- The most an outline can be wide (the effect shader searches that far around every pixel).
 const MAX_HIGHLIGHT_THICKNESS = 32
 

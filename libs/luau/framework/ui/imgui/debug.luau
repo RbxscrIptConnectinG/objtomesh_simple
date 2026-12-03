@@ -8,6 +8,7 @@
 
 	dbg:toggle() / dbg:show() / dbg:hide()
 	dbg:addPanel("My panel", function(ui) ui:text("hi") end)     -- your own window next to the built-in ones (ui = imgui Context, see ui/imgui/init.luau)
+	dbg:addWorld("my scene", world)                              -- a scene for the Bake panel that is not shown in a ViewportFrame
 
 	Panels
 	  Renderer   sizes (window / framebuffer / swapchain), presentation (composite alpha), vertex budget, and a TRANSPARENCY LAB: re-apply the transparent-window setup
@@ -19,6 +20,8 @@
 	  Input      cursor, hovered / pressed / focused widget, a log of the last input events.
 	  Screenshot the whole window (this panel included) at any size, above the monitor's too: a layered .bob (a layer per widget and per overlay) and / or a flat .png,
 	             see ui/screenshot.luau. The files are written after the next frame is drawn.
+	  Bake       the lightmap bake (all methods and their options, time-sliced with a progress bar) and the shadow bake of a scene, with unbake buttons and the code that
+	             repeats the bake: to fine tune them live, see ui/imgui/bakepanel.luau. The scene is found in the ViewportFrame widgets, or added with dbg:addWorld(name, world).
 	  ImGui      version, library, textures, UI scale and style; Dear ImGui's own metrics and demo windows.
 	While the cursor is over an ImGui window the app's own widgets do not get the mouse (and while a text field of ImGui is active, not the keyboard).
 
@@ -28,6 +31,7 @@
 
 const imgui = require("../imgui")
 const propedit = require("./propedit")
+const bakepanel = require("./bakepanel")
 const windowtheme = require("../window/theme")
 const screenshot = require("@libs/luau/framework/ui/screenshot")
 
@@ -55,7 +59,7 @@ type DebugData = {
 	visible: boolean, frameTimes: { number }, events: { string },
 	panels: { { title: string, body: (any) -> (), opts: any } },
 	selected: any, patches: boolean, highlightHover: boolean, nodeBudget: number, uiScale: number, styleIndex: number,
-	disconnect: { () -> () }, removeOverlay: (() -> ())?, lastMessage: string, shotStatus: any,
+	disconnect: { () -> () }, removeOverlay: (() -> ())?, lastMessage: string, shotStatus: any, bake: bakepanel.Panel,
 }
 export type Debug = typeof(setmetatable({} :: DebugData, Debug))
 
@@ -408,9 +412,13 @@ const PANELS = {
 	{ key = "input", title = "vkui: Input", open = false, x = 880, y = 50, w = 380, h = 320 },
 	{ key = "imgui", title = "vkui: ImGui", open = false, x = 880, y = 400, w = 300, h = 160 },
 	{ key = "screenshot", title = "vkui: Screenshot", open = false, x = 460, y = 120, w = 420, h = 420 },
+	{ key = "bake", title = "vkui: Bake", open = false, x = 460, y = 60, w = 470, h = 700 },
 }
 const BODIES: { [string]: (Debug, any) -> () } = {
 	renderer = rendererPanel, widgets = widgetsPanel, performance = performancePanel, input = inputPanel, imgui = imguiPanel, screenshot = screenshotPanel,
+	bake = function(self: Debug, ui: any)
+		bakepanel.draw(self.bake, ui, self.renderer, self.gui)
+	end,
 }
 
 function Debug.toggle(self: Debug)
@@ -430,7 +438,13 @@ function Debug.addPanel(self: Debug, title: string, body: (any) -> (), opts: any
 	table.insert(self.panels, { title = title, body = body, opts = opts or { x = 40, y = 80, w = 360, h = 240 } })
 end
 
+-- Adds a scene (a World) to the Bake panel, for one that is not shown in a ViewportFrame of the gui.
+function Debug.addWorld(self: Debug, name: string, world: any)
+	bakepanel.addWorld(self.bake, name, world)
+end
+
 function Debug.destroy(self: Debug)
+	bakepanel.destroy(self.bake)
 	if self.removeOverlay then
 		self.removeOverlay()
 	end
@@ -451,7 +465,7 @@ function debugOverlay.attach(gui: any, window: any, renderer: any, options: Opti
 	const ctx = imgui.new(renderer, window, { library = o.library, fontPath = o.fontPath, fontSize = o.fontSize, iniFile = o.iniFile, scale = o.scale })
 	const self = (setmetatable({
 		gui = gui, window = window, renderer = renderer, ctx = ctx, visible = o.visible == true, frameTimes = {}, events = {}, panels = {},
-		patches = false, highlightHover = true, nodeBudget = 300, disconnect = {}, lastMessage = "", shotStatus = nil, selected = nil, uiScale = o.scale or 1, styleIndex = 1,
+		patches = false, highlightHover = true, nodeBudget = 300, disconnect = {}, lastMessage = "", shotStatus = nil, selected = nil, bake = bakepanel.new(), uiScale = o.scale or 1, styleIndex = 1,
 	} :: any, Debug) :: any) :: Debug
 
 	ctx:connectInput(function()
@@ -478,6 +492,11 @@ function debugOverlay.attach(gui: any, window: any, renderer: any, options: Opti
 			table.remove(self.events, 1)
 		end
 	end
+	-- the Bake panel's work (baking, unbaking, the slices of a running bake) creates / destroys GPU resources: it runs at the start of the frame, before anything is drawn,
+	-- never from the overlay (the frame's draw commands already point at the lightmap's models and texture then); it also goes on while the overlay is hidden
+	keep(self.disconnect, gui:onRender(function()
+		bakepanel.tick(self.bake)
+	end))
 	const hotkey = o.key or 292
 	keep(self.disconnect, window:connect("key", function(_, key, _scancode, action)
 		if key == hotkey and action == 1 then

@@ -17,11 +17,12 @@
 const png = require("@self/png")
 const svg = require("@self/svg")
 const bob = require("@self/bob")
+const hdr = require("@self/hdr")
 
 const image = {}
 
 -- The format libraries, so other modules need only require("@libs/luau/framework/image"): image.libs.svg (parse / render / rasterize ...), image.libs.png, image.libs.bob
-image.libs = { png = png, svg = svg, bob = bob }
+image.libs = { png = png, svg = svg, bob = bob, hdr = hdr } -- (hdr: Radiance .hdr pictures with floating point colours, see hdr.luau; image.decode does not read them)
 
 function image.isPNG(data: string | buffer): boolean
 	const b: buffer = if type(data) == "string" then buffer.fromstring(data) else data

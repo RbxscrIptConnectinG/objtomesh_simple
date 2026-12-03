@@ -360,6 +360,21 @@ function methods:_replay(cb: any, list: { any })
 					end
 					L.vkCmdDraw(cb, cmd.count, 1, cmd.first, 0)
 				end
+			elseif cmd.kind == "sky" then
+				const mx, my, mw, mh = cmd.rect[1], cmd.rect[2], cmd.rect[3], cmd.rect[4]
+				const vx0, vy0 = math.max(cx, math.floor(mx)), math.max(cy, math.floor(my))
+				const vx1, vy1 = math.min(cx + cw, math.ceil(mx + mw)), math.min(cy + ch, math.ceil(my + mh))
+				if vx1 > vx0 and vy1 > vy0 then
+					bound, boundTex = "sky", nil
+					L.vkCmdBindPipeline(cb, 0, self.skyPipeline)
+					self:_setViewport(cb, mx * kx, my * ky, mw * kx, mh * ky)
+					scissor(vx0, vy0, vx1 - vx0, vy1 - vy0)
+					L.vkCmdPushConstants(cb, self.skyLayout, C.SHADER_FRAGMENT, 0, 64, cmd.pc)
+					self.setArr:writeptr(0, cmd.tex.set)
+					L.vkCmdBindDescriptorSets(cb, 0, self.skyLayout, 0, 1, self.setArr, 0, nil)
+					L.vkCmdDraw(cb, 3, 1, 0, 0)
+					self:_setViewport(cb, 0, 0, TW, TH)
+				end
 			else -- model
 				const mx, my, mw, mh = cmd.rect[1], cmd.rect[2], cmd.rect[3], cmd.rect[4]
 				const vx0, vy0 = math.max(cx, math.floor(mx)), math.max(cy, math.floor(my))

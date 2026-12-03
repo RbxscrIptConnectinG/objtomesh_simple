@@ -52,6 +52,11 @@ const app = ui.createApp({
 		fxVert = fs.embedFile("@assets/bin/shaders/addons/fx.vert"), --"fx.vert",
 		fxComposite = fs.embedFile("@assets/bin/shaders/addons/fx_composite.frag"), --"fx_composite.frag",
 
+		["sky.frag"] = fs.embedFile("@assets/bin/shaders/frag/sky.frag"),
+		["shadow_cov.frag"] = fs.embedFile("@assets/bin/shaders/frag/shadow_cov.frag"),
+		["shadow_blur.frag"] = fs.embedFile("@assets/bin/shaders/frag/shadow_blur.frag"),
+		["shadow_kawase.frag"] = fs.embedFile("@assets/bin/shaders/frag/shadow_kawase.frag"),
+
 		["material.glsl"] = fs.embedFile("@assets/bin/shaders/glsl/material.glsl"),
 		["skin.glsl"] = fs.embedFile("@assets/bin/shaders/glsl/skin.glsl"),
 		["shadow.glsl"] = fs.embedFile("@assets/bin/shaders/glsl/shadow.glsl"),
@@ -94,6 +99,10 @@ f 1/1 2/2 6/3 5/4
 const cube = renderer:createModel(obj(CUBE, true)) --mesh.advanced.decompile(fs.readFileSync("src/mesh_test/mesh.mesh")):read():meshData()) --obj(CUBE))
 
 const world = scene.new()
+
+world.skybox = scene.Skybox.fromBob(fs.embedFile("@assets/images/skyboxes/sunset.bob"))
+world.skybox.tonemap = "ACES"
+world.skybox.exposure = 1.5
 world.camera.cframe = CFrame.new(vector.create(0, 3, 9), vector.create(0, 0, 0)) -- at (0,3,9), looking at the origin
 world.camera.fov = 60
 
@@ -118,7 +127,16 @@ const glass = world:addModel(
 -- the sun: yaw / pitch in radians
 const sun = world:setSun({ yaw = math.rad(35), pitch = math.rad(40) })
 -- everything about the light that is not the sun: ambient colour, shadow quality, ambient occlusion (darkens the ambient light in creases and where models meet)
-world:setEnvironment({ shadowSize = 2048, ambientOcclusion = { radius = 0.6, intensity = 1 } })
+world:setEnvironment({
+	shadowFill = 0,
+	ambientIntensity = 1.1,
+	shadowSize = 1024,
+	ambientOcclusion = { radius = 0.6, intensity = 1 },
+	ambient = { 252 / 255, 217 / 255, 151 / 255 },
+	softness = 20,
+	bakedSoftness = 20,
+	shadowStrength = 0.8,
+})
 
 -- static scenery (never moves): its shadows are baked
 world:addModel(
@@ -129,18 +147,51 @@ world:addModel(
 )
 world:addModel(
 	cube,
-	vector.create(0.4, 1.5, 0.4),
+	vector.create(0.4, 5.5, 0.4),
 	CFrame.new(-5, -0.1, -3),
 	{ color = { 0.85, 0.8, 0.7, 1 }, static = true }
 )
 world:addModel(
 	cube,
-	vector.create(0.4, 1.0, 0.4),
+	vector.create(0.4, 5.0, 0.4),
 	CFrame.new(5, -0.6, -2),
 	{ color = { 0.85, 0.8, 0.7, 1 }, static = true }
 )
-const baked, bakeInfo = world:bake(renderer, { resolution = BAKE_RESOLUTION }) -- once, at load time (waits for the GPU)
-print(`bake: {baked}, {bakeInfo}`)
+
+--[[const baked, bakeInfo = world:bake(renderer, { resolution = BAKE_RESOLUTION }) -- once, at load time (waits for the GPU)
+print(`bake: {baked}, {bakeInfo}`)]]
+
+--[[const ok, info = world:bakeLightmaps(renderer, {
+	method = "Hybrid",
+	--extra = true,
+	--ambient = 0.15,
+	--skyRays = 128,
+	--texelsPerUnit = 16,
+	--smooth = 20,
+	--softsun = 20,
+})]]
+--world:bakeLightmaps(renderer, {
+--[[	texelsPerUnit = 32,
+	bounces = 2,
+	maxSize = 4096,
+	maxChartAngle = 40,
+	bias = 0.01,
+	sunSamples = 32,
+	sunAngle = 32,
+	rays = 32, })]]
+--print(`bakeLightmaps: {ok}, {info}`)
+
+--world:bakeLightmaps(renderer, { method = "Source", smooth = 4, shadowSmooth = 4, softsun = 3 })
+
+world:bakeLightmaps(renderer, {
+	method = "Source",
+	texelsPerUnit = 16,
+	maxSize = 4096,
+	smooth = 4,
+	shadowSmooth = 4,
+	softsun = 3,
+	sunShadows = "Lightmap",
+})
 
 app.root:add(ui.ViewportFrame({
 	position = { 0, 0 },
@@ -150,6 +201,24 @@ app.root:add(ui.ViewportFrame({
 }))
 
 local t = 0
+--[[app.window:connect("key", function(_, key, _scancode, action, mods)
+	--print(print(key, mods))
+
+	print(key)
+	if action ~= 2 then
+		if key == 66 then
+			const ok, info = world:bakeLightmaps(renderer, {
+				texelsPerUnit = 8,
+				bounces = 2,
+				maxSize = 4096,
+			})
+			print(`bakeLightmaps: {ok}, {info}`)
+		end
+		--f:_onKey(key, mods)
+	end
+end)
+]]
+
 app:run(function(dt)
 	t += dt
 	if SUN_MOVES then
@@ -158,7 +227,7 @@ app:run(function(dt)
 	center.cframe = CFrame.new(0, math.sin(t) * 0.5, 0):ToWorldSpace(CFrame.Angles(0, t, 0))
 	left.cframe = CFrame.new(-3, 0, 0):ToWorldSpace(CFrame.fromOrientation(t * 0.7, t, 0))
 	right.cframe = CFrame.new(3, 0, 0):ToWorldSpace(CFrame.Angles(0, -t, 0))
-	glass.cframe = CFrame.new(0, 0, 3)
+	--glass.cframe = CFrame.new(0, 0, 3)
 	world.camera.cframe =
 		CFrame.new(vector.create(math.sin(t * 0.3) * 9, 3, math.cos(t * 0.3) * 9), vector.create(0, 0, 0))
 end)

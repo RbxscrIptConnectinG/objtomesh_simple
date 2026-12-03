@@ -11,7 +11,8 @@
 	colour alpha), texture, interpolation, doubleSided (default true), transparencyMethod ("blend" | "dither"), highlight (the table of
 	ModelView.highlight), normalMap, roughnessMap, metalnessMap, ambientOcclusionMap, roughness, metalness, ambientOcclusionStrength,
 	normalMapFormat, shaders (effect shaders on this model only), visible (default true), centered (move the model's centre to the origin), name,
-	static (default false: the model never moves, so its shadow can be baked by world:bake(renderer); see shadows.luau), castShadow (default true),
+	static (default false: the model never moves, so its shadow can be baked by world:bake(renderer); see shadows.luau), lightmap (default true: a static model takes part in
+	world:bakeLightmaps, see lightmap.luau; false = it only blocks light there), castShadow (default true),
 	receiveShadow (default true), pose (a Pose of the renderer model, model:newPose(): moves the bones of a skinned model, see renderer/skeleton.luau),
 	lod (a number: always draw that level of detail, 0 = the best; nil = chosen by the camera distance, see environment.lodDistance).
 	Model.from(table) builds a Model from a plain table with the same field names (what the scene renderer does for plain scenes).
@@ -52,6 +53,7 @@ export type ModelData = {
 	visible: boolean,
 	centered: boolean,
 	static: boolean,
+	lightmap: boolean,
 	castShadow: boolean,
 	receiveShadow: boolean,
 	pose: any?,
@@ -82,6 +84,7 @@ export type ModelOptions = {
 	visible: boolean?,
 	centered: boolean?,
 	static: boolean?,
+	lightmap: boolean?,
 	castShadow: boolean?,
 	receiveShadow: boolean?,
 	pose: any?,
@@ -129,6 +132,7 @@ function ModelClass.new(model: any, size: (vector | number)?, cframe: CFrame.CFr
 		visible = if o.visible == nil then true else o.visible,
 		centered = o.centered == true,
 		static = o.static == true,
+		lightmap = o.lightmap ~= false,
 		castShadow = o.castShadow ~= false,
 		receiveShadow = o.receiveShadow ~= false,
 		pose = o.pose,
@@ -173,6 +177,7 @@ function ModelClass.from(value: any): Model
 		visible = t.visible ~= false,
 		centered = t.centered == true,
 		static = t.static == true,
+		lightmap = t.lightmap ~= false,
 		castShadow = t.castShadow ~= false,
 		receiveShadow = t.receiveShadow ~= false,
 		pose = t.pose,

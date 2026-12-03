@@ -33,42 +33,35 @@ layout(location = 5) in vec3 vLight;    // direction towards the light, object s
 
 layout(location = 6) in vec4 vShadowDyn;    // position in the clip space of the dynamic / baked shadow map
 layout(location = 7) in vec4 vShadowBaked;
+layout(location = 8) in vec2 vUV2;      // lightmap uv
 
 const float PI = 3.14159265;
 
 // ---- sun + shadows (set 5, all zero = no sun: the old lighting) --------------------------------------------------------------------------------
 bool sunLit() { return (int(sh.params.x + 0.5) & 4) != 0; }
 
-float shadowCompare(sampler2D map, vec2 uv, float ref) {
-    return textureLod(map, uv, 0.0).r >= ref ? 1.0 : 0.0;
+// The shadow maps are blurred images, variance shadow maps (renderer/shadows.luau): rgb = the blurred moments (coverage, coverage * depth, coverage * depth^2) of the surfaces in
+// the map. coverage = how much of the blurred neighbourhood holds a surface; dividing by it gives the mean depth and the variance of those surfaces (the empty texels are left out).
+// Chebyshev's inequality then bounds the share of them that lies in front of the receiver (by more than the bias): x^2 / (x^2 + variance) with x = depth - bias - mean depth.
+// With a receiver at depth t and a neighbourhood that is a share w at the depth of an occluder and the rest at t (the usual case: a floor in the map, a caster above it)
+// this is exactly w, so the shadow fades in proportion to how much of the blur's area is covered, at any width. Outside the map (or behind its far plane) counts as lit.
+// 1 = lit, 0 = in shadow after the lookup below. (`texel` and `radius` of shadowLookup are not needed any more: the softness is the blur of the image, one filtered fetch reads it.)
+float shadowOcclusion(vec3 m, float depth, float bias) {
+    float cover = clamp(m.x, 0.0, 1.0);
+    if (cover < 1e-4) return 0.0;
+    float mean = m.y / m.x;
+    float x = depth - bias - mean;
+    if (x <= 0.0) return 0.0;
+    float variance = max(m.z / m.x - mean * mean, 0.0);
+    float e = 0.5 * max(bias, 1e-5);
+    return cover * x * x / (x * x + variance + e * e);
 }
 
-// four depth comparisons blended by the sub-texel position (bilinear PCF, the maps are sampled with nearest filtering)
-float shadowBilinear(sampler2D map, vec2 uv, float ref, float texel) {
-    vec2 st = uv / texel - 0.5;
-    vec2 base = floor(st);
-    vec2 f = st - base;
-    vec2 o = (base + 0.5) * texel;
-    float a = shadowCompare(map, o, ref);
-    float b = shadowCompare(map, o + vec2(texel, 0.0), ref);
-    float c = shadowCompare(map, o + vec2(0.0, texel), ref);
-    float d = shadowCompare(map, o + vec2(texel, texel), ref);
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-// 1 = lit, 0 = in shadow; outside the map (or behind its far plane) counts as lit. 3x3 bilinear taps, `radius` texels apart.
 float shadowLookup(sampler2D map, vec4 clip, float bias, float texel, float radius) {
     vec3 p = clip.xyz / clip.w;
     vec2 uv = p.xy * 0.5 + 0.5;
     if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || p.z > 1.0) return 1.0;
-    float ref = p.z - bias;
-    float sum = 0.0;
-    for (int j = -1; j <= 1; j++) {
-        for (int i = -1; i <= 1; i++) {
-            sum += shadowBilinear(map, uv + vec2(float(i), float(j)) * texel * radius, ref, texel);
-        }
-    }
-    return sum / 9.0;
+    return 1.0 - shadowOcclusion(texture(map, uv).rgb, p.z, bias);
 }
 
 // ndl: cosine between the (geometric) normal and the sun; the bias grows on slopes
@@ -81,6 +74,54 @@ float sunVisibility(float ndl) {
     if ((flags & 1) != 0) v = min(v, shadowLookup(shadowDynTex, vShadowDyn, sh.params.y + sh.params3.x * tanTheta, sh.params.z, sh.params2.x));
     if ((flags & 2) != 0) v = min(v, shadowLookup(shadowBakedTex, vShadowBaked, sh.params2.z + sh.params3.y * tanTheta, sh.params.w, sh.params2.y));
     return mix(1.0, v, sh.sunColor.a);
+}
+
+// The "fill" of dynamic shadows: a moving object also blocks part of the sky and of the bounce light, not only the sun. The dynamic map's wide blur (shadowFillTex, sigma from
+// sh.params5.y) gives that: 1 = nothing in the way, down to 1 - fill under a caster. It is applied to the light that is not the sun's.
+float shadowFill(float ndl) {
+    float k = sh.params2.w * sh.sunColor.a;
+    int flags = int(sh.params.x + 0.5);
+    // faces turned away from the sun are not filled, and the fill fades in over the first part of the way to the sun (not a hard switch at the terminator, which popped)
+    float fade = smoothstep(0.0, 0.3, ndl);
+    if (k <= 0.0 || (flags & 1) == 0 || (flags & 32) != 0 || fade <= 0.0) return 1.0;
+    vec3 p = vShadowDyn.xyz / vShadowDyn.w;
+    vec2 uv = p.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || p.z > 1.0) return 1.0;
+    float reach = (1.0 + 0.7 * sh.params5.y) / (1.0 + 0.7 * sh.params2.x); // the fill's blur is wider than the shadow's: its bias grows with it
+    float tanTheta = min(sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.05), 8.0);
+    float bias = sh.params.y + sh.params3.x * tanTheta * reach;
+    return 1.0 - k * fade * shadowOcclusion(texture(shadowFillTex, uv).rgb, p.z, bias);
+}
+
+// The colour of the shadows follows the light: where the sun is blocked, the light that is not the sun's (sky, bounces, ambient) is pushed toward the colour opposite to the sun's
+// (a warm sun gives cool shadows, a white sun none, no sun none). sh.params5.z = how far (0 = off, 1 = fully the opposite colour); `vis` = the sun's visibility (1 = lit, 0 = shadow).
+vec3 shadowTint(float vis) {
+    float k = sh.params5.z * (1.0 - vis);
+    vec3 s = sh.sunColor.rgb;
+    float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
+    if (k <= 0.0 || l < 1e-3) return vec3(1.0);
+    vec3 c = 1.0 / max(s / l, vec3(0.25));
+    c /= dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(1.0), c, k);
+}
+
+bool lightmapped() { return (int(sh.params.x + 0.5) & 16) != 0; }
+
+// The light of the lightmap atlas at this fragment (what the sun + the ambient light + the bounces gave it, for albedo 1). The atlas holds sqrt(light / scale) in rgb and the
+// share of the sun in alpha; the dynamic shadow map (casters that move) darkens only that share. `ndl`: cosine of the geometric normal and the sun (for the shadow bias).
+vec3 lightmapLight(float ndl, out float sunShare) {
+    vec4 t = texture(lightmapTex, vUV2);
+    sunShare = t.a;
+    float vis = sunVisibility(ndl);
+    // The atlas holds the total light and the sun's share of it (a luminance). Split it into the sun's part, which has the colour of the sun, and what is left, the sky and the
+    // bounces, with THEIR colour (not the colour of the lit floor: the shadows would come out dull and washed out instead of warm). The shadow maps darken the sun's part,
+    // the soft fill of the dynamic one the rest, which also takes the colour of the shadow.
+    vec3 light = t.rgb * t.rgb * sh.params5.x;
+    vec3 sunRGB = sh.sunColor.rgb;
+    float sunLum = dot(sunRGB, vec3(0.2126, 0.7152, 0.0722));
+    vec3 sunHue = sunLum > 1e-3 ? sunRGB / sunLum : vec3(1.0);
+    vec3 direct = min(sunHue * (t.a * dot(light, vec3(0.2126, 0.7152, 0.0722))), light);
+    return (light - direct) * shadowFill(ndl) * shadowTint(vis) + direct * vis;
 }
 
 // 1 = nothing in the way, down to 0 = fully occluded; draws that are not part of the occlusion pass get 1
@@ -97,8 +138,14 @@ vec4 shade() {
         vec3 Ns = normalize(vNormal);
         if (!gl_FrontFacing) Ns = -Ns;
         float ndl0 = max(dot(Ns, normalize(vLight)), 0.0);
+        if (lightmapped()) {
+            float share;
+            vec3 lm = lightmapLight(ndl0, share);
+            return vec4(base.rgb * vTint.rgb * lm, base.a * vTint.a);
+        }
         float ssao = screenOcclusion();
-        vec3 lit = sh.ambient.rgb * ssao + sh.sunColor.rgb * (ndl0 * sunVisibility(ndl0) * mix(1.0, ssao, sh.params4.x));
+        float vis0 = sunVisibility(ndl0);
+        vec3 lit = sh.ambient.rgb * ssao * shadowFill(ndl0) * shadowTint(vis0) + sh.sunColor.rgb * (ndl0 * vis0 * mix(1.0, ssao, sh.params4.x));
         return vec4(base.rgb * vTint.rgb * lit, base.a * vTint.a);
     }
 
@@ -148,9 +195,18 @@ vec4 shade() {
     vec3 diffuse = albedo.rgb * (1.0 - metal) * ndl;
     vec3 ambC = sun ? sh.ambient.rgb : vec3(0.3);
     float ssao = sun ? screenOcclusion() : 1.0;
-    vec3 ambient = (albedo.rgb * (1.0 - metal) * ambC + F0 * ambC * 0.4) * ao * ssao;
+    float fill = sun ? shadowFill(max(dot(Ng, L), 0.0)) : 1.0;
+    float vis = sun ? sunVisibility(max(dot(Ng, L), 0.0)) : 1.0;
+    vec3 ambient = (albedo.rgb * (1.0 - metal) * ambC + F0 * ambC * 0.4) * ao * ssao * fill * (sun ? shadowTint(vis) : vec3(1.0));
     vec3 direct = diffuse * ao + spec * ndl;
-    direct *= sun ? sh.sunColor.rgb * sunVisibility(max(dot(Ng, L), 0.0)) * mix(1.0, ssao, sh.params4.x) : vec3(0.85);
+    direct *= sun ? sh.sunColor.rgb * vis * mix(1.0, ssao, sh.params4.x) : vec3(0.85);
+    if (sun && lightmapped()) {
+        // the baked light replaces the ambient term and the diffuse sun term; the sun's specular stays, where the atlas says the sun reaches this point
+        float share;
+        vec3 lm = lightmapLight(max(dot(Ng, L), 0.0), share);
+        ambient = (albedo.rgb * (1.0 - metal) * lm + F0 * ambC * 0.4) * ao * ssao;
+        direct = spec * ndl * sh.sunColor.rgb * clamp(share * 2.0, 0.0, 1.0);
+    }
 
     return vec4(ambient + direct, albedo.a);
 }

@@ -263,6 +263,7 @@ function methods:_createPipelines(overrides: any, options: any?)
 	end
 	const dir = if type(shaders) == "string" then shaders else defaultShaderDir()
 	const custom: { [string]: any } = if type(shaders) == "table" then shaders else {}
+	self.shaderDir, self.shaderCustom, self.shaderEmbed = dir, custom, embed -- (the sky pipeline is made on first use, see _skyPipeline)
 	const function code(name: string): any
 		if embed then
 			return shaderLoader.load(embedded[name], { stage = if string.find(name, "Vert") then "vert" else "frag", includes = self.embedFiles, name = SHADER_FILES[name] })
@@ -341,6 +342,7 @@ function methods:_createPipelines(overrides: any, options: any?)
 			{ location = 2, binding = 0, format = C.FORMAT_R32G32_SFLOAT, offset = 24 },
 			{ location = 3, binding = 0, format = C.FORMAT_R8G8B8A8_UINT, offset = 32 }, -- bone numbers (shaders/skin.glsl)
 			{ location = 4, binding = 0, format = C.FORMAT_R8G8B8A8_UNORM, offset = 36 }, -- bone weights
+			{ location = 5, binding = 0, format = C.FORMAT_R32G32_SFLOAT, offset = 40 }, -- lightmap uv (model.vert; zero for models without a lightmap)
 		}
 		-- two variants: both sides drawn (default) and back-face culling (doubleSided = false)
 		self.modelPipeline = self:_createPipeline(self.mods.modelVert, self.mods.modelFrag, self.modelLayout, MODEL_STRIDE, modelAttrs, true, true, 0)
@@ -359,6 +361,127 @@ function methods:_createPipelines(overrides: any, options: any?)
 		self.aoPipeline = self:_createPipeline(self.mods.highlightVert, self.mods.aoDepthFrag, self.modelLayout, MODEL_STRIDE, modelAttrs, false, true, 0)
 		self.aoPipelineCull = self:_createPipeline(self.mods.highlightVert, self.mods.aoDepthFrag, self.modelLayout, MODEL_STRIDE, modelAttrs, false, true, 2)
 	end)
+end
+
+-- The pipeline that draws the skybox (Renderer:drawSky), made on the first use so a program without a sky never needs sky.frag: (pipeline, layout).
+-- sky.frag is found like the stock shaders (the shader folder, a `shaders = { skyFrag = ... }` override, or with embedMode in `shadersBuffers` under "skyFrag" / "sky.frag").
+function methods:_skyPipeline(): (any, any)
+	if self.skyPipeline ~= nil then
+		return self.skyPipeline, self.skyLayout
+	end
+	local source: any
+	if self.shaderEmbed then
+		const files: { [string]: any } = self.embedFiles or {}
+		source = files["sky.frag"] or files["skyFrag"] or files["skyfrag"] or files["sky_frag"]
+		if source == nil then
+			error('vkui: embedMode: drawing a skybox needs shadersBuffers["sky.frag"] (the GLSL text or SPIR-V of renderer/shaders/sky.frag)', 0)
+		end
+		if type(source) == "string" then
+			source = buffer.fromstring(source)
+		end
+	else
+		const custom: { [string]: any } = self.shaderCustom or {}
+		source = custom.skyFrag or zune.fs.path.join(self.shaderDir, "sky.frag")
+	end
+	const spirv = if type(source) == "string"
+		then shaderLoader.load(source, { cache = true })
+		elseif type(source) == "buffer"
+		then shaderLoader.load(source, { stage = "frag", includes = self.embedFiles, name = "sky.frag" })
+		else source
+	const fs = self:_shaderModule(spirv)
+	ffi.scope(function(a)
+		-- set 0 = the sky atlas; fragment push constants: the camera basis, exposure and tone mapping (64 bytes, see sky.frag)
+		self.skyLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
+			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 1, pSetLayouts = vk.ptrArray({ self.dsl }, a),
+			pushConstantRangeCount = 1,
+			pPushConstantRanges = vk.newArray("VkPushConstantRange", { { stageFlags = C.SHADER_FRAGMENT, offset = 0, size = 64 } }, a),
+		}, a))
+	end)
+	self.skyPipeline = self:_createFxPipeline(self.mods.fxVert, fs, self.skyLayout, self.renderPass, false, true)
+	self.L.vkDestroyShaderModule(self.dev, fs, nil)
+	return self.skyPipeline, self.skyLayout
+end
+
+-- The stock fragment shader `file` compiled to a module: from the shader folder, a `shaders = { [key] = ... }` override, or (embedMode) `shadersBuffers[file]`. Made on first use.
+function methods:_stockFragment(file: string, key: string, what: string): any
+	local source: any
+	if self.shaderEmbed then
+		const files: { [string]: any } = self.embedFiles or {}
+		source = files[file] or files[key]
+		if source == nil then
+			error(`vkui: embedMode: {what} needs shadersBuffers["{file}"] (the GLSL text or SPIR-V of renderer/shaders/{file})`, 0)
+		end
+		if type(source) == "string" then
+			source = buffer.fromstring(source)
+		end
+	else
+		const custom: { [string]: any } = self.shaderCustom or {}
+		source = custom[key] or zune.fs.path.join(self.shaderDir, file)
+	end
+	const spirv = if type(source) == "string"
+		then shaderLoader.load(source, { cache = true })
+		elseif type(source) == "buffer"
+		then shaderLoader.load(source, { stage = "frag", includes = self.embedFiles, name = file })
+		else source
+	return self:_shaderModule(spirv)
+end
+
+-- What blurs the shadow maps (renderer/shadows.luau), made when the first map is: the colour format (RGBA, 32 bit floats: the second moment of the depth needs the precision;
+-- it has to be drawable and filterable), the render pass, the descriptor-set layout is the renderer's single-texture one, and three pipelines (shadow_cov.frag,
+-- shadow_blur.frag = Gaussian, shadow_kawase.frag = dual Kawase).
+function methods:_shadowBlurObjects()
+	if self.shadowBlurPass ~= nil then
+		return
+	end
+	local format = 0
+	ffi.scope(function(a)
+		const fp = a:alloc(16)
+		self.L.vkGetPhysicalDeviceFormatProperties(self.pd, C.FORMAT_R32G32B32A32_SFLOAT, fp)
+		if bit32.band(fp:readu32(4), 0x1081) == 0x1081 then -- SAMPLED_IMAGE | SAMPLED_IMAGE_FILTER_LINEAR | COLOR_ATTACHMENT
+			format = C.FORMAT_R32G32B32A32_SFLOAT
+		end
+	end)
+	if format == 0 then
+		error("renderer: blurred shadow maps need R32G32B32A32_SFLOAT to be drawable and sampled with filtering, which this device does not allow", 3)
+	end
+	self.shadowBlurFormat = format
+	const cov = self:_stockFragment("shadow_cov.frag", "shadowCovFrag", "blurred shadow maps")
+	const blur = self:_stockFragment("shadow_blur.frag", "shadowBlurFrag", "blurred shadow maps")
+	const kawase = self:_stockFragment("shadow_kawase.frag", "shadowKawaseFrag", "blurred shadow maps")
+	ffi.scope(function(a)
+		const attachment = vk.new("VkAttachmentDescription", {
+			format = format, samples = 1, loadOp = 2, storeOp = 0, stencilLoadOp = 2, stencilStoreOp = 1,
+			initialLayout = C.LAYOUT_UNDEFINED, finalLayout = C.LAYOUT_SHADER_READ_ONLY,
+		}, a)
+		const colorRef = vk.new("VkAttachmentReference", { attachment = 0, layout = C.LAYOUT_COLOR_ATTACHMENT }, a)
+		const subpass = vk.new("VkSubpassDescription", { pipelineBindPoint = 0, colorAttachmentCount = 1, pColorAttachments = colorRef }, a)
+		const deps = vk.newArray("VkSubpassDependency", {
+			-- before: earlier readers of this image (the model shaders of the last frame, the next blur pass) must be done before it is drawn again
+			{ srcSubpass = C.SUBPASS_EXTERNAL, dstSubpass = 0, srcStageMask = C.STAGE_FRAGMENT_SHADER + C.STAGE_COLOR_ATTACHMENT_OUTPUT, dstStageMask = C.STAGE_COLOR_ATTACHMENT_OUTPUT,
+			  srcAccessMask = C.ACCESS_COLOR_WRITE, dstAccessMask = C.ACCESS_COLOR_WRITE },
+			-- after: the next pass (and the model shaders) read it
+			{ srcSubpass = 0, dstSubpass = C.SUBPASS_EXTERNAL, srcStageMask = C.STAGE_COLOR_ATTACHMENT_OUTPUT, dstStageMask = C.STAGE_FRAGMENT_SHADER,
+			  srcAccessMask = C.ACCESS_COLOR_WRITE, dstAccessMask = C.ACCESS_SHADER_READ },
+		}, a)
+		self.shadowBlurPass = self:_create("vkCreateRenderPass", vk.new("VkRenderPassCreateInfo", {
+			sType = C.ST_RENDER_PASS_CREATE_INFO, attachmentCount = 1, pAttachments = attachment,
+			subpassCount = 1, pSubpasses = subpass, dependencyCount = 2, pDependencies = deps,
+		}, a))
+		-- set 0 = the image to read; fragment push constants: 32 bytes (shadow_blur.frag, shadow_kawase.frag; shadow_cov.frag has none)
+		self.shadowBlurLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
+			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 1, pSetLayouts = vk.ptrArray({ self.dsl }, a),
+			pushConstantRangeCount = 1,
+			pPushConstantRanges = vk.newArray("VkPushConstantRange", { { stageFlags = C.SHADER_FRAGMENT, offset = 0, size = 32 } }, a),
+		}, a))
+	end)
+	self.shadowCovPipeline = self:_createFxPipeline(self.mods.fxVert, cov, self.shadowBlurLayout, self.shadowBlurPass, false, false)
+	self.shadowBlurPipeline = self:_createFxPipeline(self.mods.fxVert, blur, self.shadowBlurLayout, self.shadowBlurPass, false, false)
+	self.shadowKawasePipeline = self:_createFxPipeline(self.mods.fxVert, kawase, self.shadowBlurLayout, self.shadowBlurPass, false, false)
+	self.L.vkDestroyShaderModule(self.dev, cov, nil)
+	self.L.vkDestroyShaderModule(self.dev, blur, nil)
+	self.L.vkDestroyShaderModule(self.dev, kawase, nil)
+	self.shadowBlurBegin = vk.new("VkRenderPassBeginInfo", { sType = C.ST_RENDER_PASS_BEGIN_INFO, renderPass = self.shadowBlurPass, clearValueCount = 0 }, self.persist)
+	self.shadowBlurPC = buffer.create(32)
 end
 
 return {

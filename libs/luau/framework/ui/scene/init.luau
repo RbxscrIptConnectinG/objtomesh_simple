@@ -37,7 +37,7 @@
 	Sun: scene.sun = Sun.new({ yaw = math.rad(40), pitch = math.rad(50) }) or world:setSun{...}; a plain table { yaw =, pitch =, color =, intensity = } works too.
 	yaw / pitch are RADIANS (pitch = height above the horizon). The sun replaces `light` (per-pixel lighting, ambient, shadows) and is not drawn: there is no sky.
 	Environment: world.environment (every World has one; or world:setEnvironment{...}, or a plain table `environment = { ... }` in a table scene) holds what is not the sun:
-	ambient (colour), ambientIntensity, nightAmbient, shadows, shadowStrength, shadowSize, softness, bakedSoftness, bias and ambientOcclusion (false | true | { radius, intensity,
+	ambient (colour), ambientIntensity, nightAmbient, shadows, shadowStrength, shadowSize, softness, bakedSoftness, shadowFill, shadowFillRadius, shadowTint, lightmapTint, shadowDetail, bias and ambientOcclusion (false | true | { radius, intensity,
 	power, bias, samples, blur, directLight }: screen space ambient occlusion that darkens the ambient light of the opaque models). See entities/environment.luau.
 	Shadows: models are shadowed dynamically (redrawn every frame) unless they have static = true and world:bake(renderer, { resolution = 4096 }) was called, which draws
 	their shadows once into a separate, sharper map. Full description: shadows.luau, options: entities/sun.luau.
@@ -54,6 +54,7 @@
 	scene/init.luau            this file: the public API (below)
 	scene/world.luau           World   - camera, light, list of models; add / addModel / remove / clear / findFirstChild
 	scene/render.luau          render  - draws a World or plain table scene (used by the ViewportFrame element)
+	scene/raycast.luau         raycast - world:raycast(origin, direction, RaycastParams): the nearest triangle hit, with a BVH per model
 	scene/matrix.luau          4x4 matrix helpers
 	scene/entities/camera.luau Camera  - cframe, fov, near, far; lookAt / viewMatrix / projectionMatrix / viewProjection
 	scene/entities/model.luau  Model   - a model placed in a world (what world:addModel returns); getMatrix / getAlpha / destroy
@@ -61,10 +62,12 @@
 	scene/entities/sun.luau    Sun     - yaw / pitch (radians), colour, intensity; direction
 	scene/entities/environment.luau Environment - ambient light, shadow settings, ambient occlusion
 	scene/shadows.luau         shadows - fit of the shadow maps, bake, per-frame casters (used by world.luau and render.luau)
+	scene/lightmap.luau        lightmap - world:bakeLightmaps(): sun + sky + bounces of the static models baked into a lightmap atlas (auto uv set, CPU ray tracing)
+	scene/skybox.luau          Skybox  - six faces from ONE BOB file (layers top / bottom / front / back / left / right) or an HDR panorama: drawn as the background, and the sky light of the lightmap bake
 
 	API of this module: new() -> World, isWorld(v), render(renderer, scene, x, y, w, h, hooks), and the classes World, Camera, Model, Light
 	(Model.new(model, size, cframe, options), world:add(model), Camera.new{...}, Light.new{...}, Sun.new{...}, Environment.new{...}),
-	bake(renderer, scene, options) / unbake(scene) / isBaked(scene) / releaseShadows(scene).
+	bake(renderer, scene, options) / unbake(scene) / isBaked(scene) / releaseShadows(scene), Skybox, bakeLightmaps(renderer, scene, options) / startLightmapBake / unbakeLightmaps / isLightmapBaked.
 
 	Untested at runtime; typechecked with luau-lsp.
 ]]
@@ -77,6 +80,9 @@ const Environment = require("@self/entities/environment")
 const Shadows = require("@self/shadows")
 const World = require("@self/world")
 const Render = require("@self/render")
+const Raycast = require("@self/raycast")
+const Lightmap = require("@self/lightmap")
+const Skybox = require("@self/skybox")
 
 export type Camera = Camera.Camera
 export type CameraOptions = Camera.CameraOptions
@@ -94,11 +100,24 @@ export type ObjectOptions = Model.ModelOptions
 export type Effects = Model.Effects
 export type World = World.World
 export type RenderHooks = Render.RenderHooks
+export type RaycastParams = Raycast.RaycastParams
+export type RaycastResult = Raycast.RaycastResult
+export type Skybox = Skybox.Skybox
+export type SkyboxOptions = Skybox.SkyboxOptions
+export type LightmapOptions = Lightmap.Options
+export type LightmapJob = Lightmap.Job
+
+-- raycast(world or plain table scene, origin, direction, params?) = world:raycast(...), also for a scene that is a plain table { objects = { ... } }
+const function raycast(sc: any, origin: vector, direction: vector, params: any?): Raycast.RaycastResult?
+	return Raycast.cast(sc.objects or {}, origin, direction, params)
+end
 
 const module = {
 	new = World.new,
 	isWorld = World.isWorld,
 	render = Render.render,
+	raycast = raycast,
+	RaycastParams = Raycast.RaycastParams,
 	World = World,
 	Camera = Camera,
 	Model = Model,
@@ -108,7 +127,15 @@ const module = {
 	bake = Shadows.bake, -- bake(renderer, world or plain scene, options): same as world:bake(renderer, options)
 	unbake = Shadows.unbake,
 	isBaked = Shadows.isBaked,
-	releaseShadows = Shadows.release,
+	releaseShadows = function(sc: any)
+		Lightmap.release(sc)
+		Shadows.release(sc)
+	end,
+	Skybox = Skybox,
+	bakeLightmaps = Lightmap.bake, -- bakeLightmaps(renderer, world or plain scene, options): same as world:bakeLightmaps(renderer, options)
+	startLightmapBake = Lightmap.start,
+	unbakeLightmaps = Lightmap.release,
+	isLightmapBaked = Lightmap.isBaked,
 }
 
 return module
