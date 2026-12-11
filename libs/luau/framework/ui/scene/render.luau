@@ -155,6 +155,7 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 		end
 	end
 
+	local shadowFrame: Shadows.Frame? = nil -- (kept for the volumetric light below)
 	if sunOn then
 		const all: { any } = {}
 		for _, list in { plain, blended, layered } do
@@ -163,6 +164,7 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 			end
 		end
 		const frame = Shadows.prepare(renderer, sc, sun, all, camPos)
+		shadowFrame = frame
 		if frame ~= nil then
 			-- ambient occlusion of the opaque models (before any model is drawn: it is an offscreen image the model shaders read)
 			local occlusion: any = nil
@@ -217,7 +219,13 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 	-- 0. the sky, behind everything (scene.skybox, see skybox.luau; the models reset the depth only, so it stays)
 	const skybox: any = sc.skybox
 	if skybox ~= nil and Skybox.isSkybox(skybox) then
-		(skybox :: Skybox.Skybox):draw(renderer, x, y, w, h, camCf, camera.fov)
+		local skySun: Skybox.SkySun? = nil
+		if sunOn and sun.visible then
+			const c = sun.color
+			const peak = math.max(c[1], c[2], c[3], 0.001)
+			skySun = { direction = sun:direction(), color = { c[1] / peak, c[2] / peak, c[3] / peak }, size = sun.size, glow = sun.glow }
+		end
+		(skybox :: Skybox.Skybox):draw(renderer, x, y, w, h, camCf, camera.fov, skySun)
 	end
 	-- 1. opaque models without shaders share the depth buffer
 	local first = true
@@ -251,6 +259,41 @@ function module.render(renderer: any, sc: any, x: number, y: number, w: number, 
 			-- the layer is pasted over the view without depth: put the model's depth into the main buffer too, so models drawn after it (closer ones) are tested against it
 			draw(item, if first then "all" else "none", "depth")
 			first = false
+		end
+	end
+	-- 2b. volumetric light (sun shafts): added over the picture after every model, see environment.volLighting
+	if sunOn then
+		const vol = env:volumetric()
+		const daylight = sun:daylight()
+		if vol ~= nil and daylight > 0.001 then
+			const models: { any } = {}
+			for _, item in plain do
+				table.insert(models, { model = item.model.model, mvp = item.mvp, doubleSided = item.model.doubleSided, lod = item.lod, pose = item.pose })
+			end
+			const toSun = sun:direction()
+			const c = sun.color
+			const peak = math.max(c[1], c[2], c[3], 0.001)
+			const k = vol.intensity * daylight
+			local shadow: any = nil
+			if vol.mode == "Shadow" and shadowFrame ~= nil and (shadowFrame.dynVP ~= nil or shadowFrame.bakedVP ~= nil) then
+				-- the rays go through the shadow maps: the matrices take VIEW space (x right, y down, z forward, at the camera) to the clip space of the maps, so the
+				-- shader only has to scale the view ray (column major: the columns are right, down, forward and the camera's place)
+				const r, u, f, p = camCf.RightVector, camCf.UpVector, camLook, camPos
+				const toWorld = { r.x, r.y, r.z, 0, -u.x, -u.y, -u.z, 0, f.x, f.y, f.z, 0, p.x, p.y, p.z, 1 }
+				shadow = {
+					ctx = shadowFrame.ctx,
+					dyn = if shadowFrame.dynVP ~= nil then Matrix.mul(shadowFrame.dynVP, toWorld) else nil,
+					baked = if shadowFrame.bakedVP ~= nil then Matrix.mul(shadowFrame.bakedVP, toWorld) else nil,
+				}
+			end
+			renderer:drawVolumetric(x, y, w, h, models, {
+				tanHalfY = math.tan(math.rad(camera.fov) / 2), far = camera.far,
+				sunView = { vector.dot(toSun, camCf.RightVector), -vector.dot(toSun, camCf.UpVector), vector.dot(toSun, camLook) },
+				tint = { c[1] / peak * vol.tint[1] * k, c[2] / peak * vol.tint[2] * k, c[3] / peak * vol.tint[3] * k },
+				scatter = 1, samples = vol.samples, reach = vol.reach, decay = vol.decay, spread = vol.spread,
+				density = vol.density, maxDistance = vol.maxDistance, resolution = vol.resolution,
+				shadow = shadow, anisotropy = vol.anisotropy,
+			})
 		end
 	end
 	-- 3. highlights come after ALL models of the view, each in a layer of its own that is pasted over the picture. The other models go into its mask, so those in

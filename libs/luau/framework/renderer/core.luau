@@ -3,6 +3,8 @@
 ]]
 
 export type Options = {
+	renderAPI: ("vulkan" | "openGL")?, -- default "vulkan". "openGL" = the OpenGL backend (renderer/gl): OpenGL 3.3 core or newer, the window needs an OpenGL context (ui.createApp does it); the shaders must be GLSL text
+	glVersion: { number }?, -- openGL: the context version { major, minor } the window was made with (default { 3, 3 }); only decides the GLSL version of the shaders
 	validation: boolean?, -- enable VK_LAYER_KHRONOS_validation (needs the layer installed)
 	libraryPath: string?, -- explicit path to the Vulkan loader
 	appName: string?,

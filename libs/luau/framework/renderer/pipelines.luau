@@ -177,6 +177,15 @@ function methods:_createFxPipeline(vs: any, fs: any, layout: any, pass: any, pre
 	end)
 end
 
+-- The pipeline of an effect from its GLSL text (the prologue of fx.luau + the file); raises an error with the compiler output.
+function methods:_compileEffect(source: string, label: string): any
+	const spirv, err = shaderLoader.compile(source, "frag", label)
+	if not spirv then
+		error(err or "compilation failed", 0)
+	end
+	return self:_createEffectPipeline(spirv)
+end
+
 -- spirv: compiled fragment shader of an effect (see fx.luau)
 function methods:_createEffectPipeline(spirv: any): any
 	const fs = self:_shaderModule(spirv)
@@ -330,7 +339,7 @@ function methods:_createPipelines(overrides: any, options: any?)
 		}, false, false)
 		-- effect shaders: set 0 = the picture (source), set 1 = this effect's previous output, set 2 = the element before the first effect (original); fragment push constants carry builtins + settings
 		self.fxLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
-			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 3, pSetLayouts = vk.ptrArray({ self.dsl, self.dsl, self.dsl }, a),
+			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 4, pSetLayouts = vk.ptrArray({ self.dsl, self.dsl, self.dsl, self.shadowDsl }, a), -- set 3: the sun's shadow maps, only for effects with `#pragma shadow`
 			pushConstantRangeCount = 1,
 			pPushConstantRanges = vk.newArray("VkPushConstantRange", { { stageFlags = C.SHADER_FRAGMENT, offset = 0, size = fxLoader.PUSH_SIZE } }, a),
 		}, a))
@@ -390,11 +399,11 @@ function methods:_skyPipeline(): (any, any)
 		else source
 	const fs = self:_shaderModule(spirv)
 	ffi.scope(function(a)
-		-- set 0 = the sky atlas; fragment push constants: the camera basis, exposure and tone mapping (64 bytes, see sky.frag)
+		-- set 0 = the sky atlas; fragment push constants: the camera basis, exposure, tone mapping, the sun and the orientation (112 bytes, see sky.frag)
 		self.skyLayout = self:_create("vkCreatePipelineLayout", vk.new("VkPipelineLayoutCreateInfo", {
 			sType = C.ST_PIPELINE_LAYOUT_CREATE_INFO, setLayoutCount = 1, pSetLayouts = vk.ptrArray({ self.dsl }, a),
 			pushConstantRangeCount = 1,
-			pPushConstantRanges = vk.newArray("VkPushConstantRange", { { stageFlags = C.SHADER_FRAGMENT, offset = 0, size = 64 } }, a),
+			pPushConstantRanges = vk.newArray("VkPushConstantRange", { { stageFlags = C.SHADER_FRAGMENT, offset = 0, size = 112 } }, a),
 		}, a))
 	end)
 	self.skyPipeline = self:_createFxPipeline(self.mods.fxVert, fs, self.skyLayout, self.renderPass, false, true)

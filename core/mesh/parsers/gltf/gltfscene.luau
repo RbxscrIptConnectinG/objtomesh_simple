@@ -642,7 +642,7 @@ local function parseJson(text: string): Json
 		end
 	end
 	text = string.sub(text, 1, last)
-	local ok, result = pcall(zune.serde.json.decode, text)
+	local ok, result = pcall(zune.serde.json5.decode, text)
 	if not ok then
 		fail("the JSON part isn't valid: " .. tostring(result))
 	end

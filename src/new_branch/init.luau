@@ -80,5 +80,22 @@ promise
 				end
 			end
 		end)
+
+		zune.dialog.alert(tostring(err), "it fucked up, damn it!.", "warning")
+		const make_or_not = zune.dialog.confirm("make error log file?", "request")
+		if make_or_not then
+			const cur_date = zune.time.date.now()
+			const UNI = cur_date:toUniversalTime()
+
+			const LOG_NAME =
+				`[{UNI.day}.{UNI.month}.{UNI.year}] ({UNI.hour}H, {UNI.minute}M, {UNI.second}S, {UNI.millisecond}MS).log`
+
+			--const realPath = zune.fs.realPath("pisun.log")
+			zune.fs.writeFileSync(LOG_NAME, tostring(err))
+
+			const realPath = zune.fs.realPath(LOG_NAME)
+
+			const close = zune.dialog.alert(`written log at\n{realPath}`, "info", "info")
+		end
 		process.exit(0)
 	end)

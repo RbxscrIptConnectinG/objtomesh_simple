@@ -162,6 +162,9 @@ end
 -- Numbers about the renderer for debugging (swapchain, presentation, per-frame load); see ui/imgui/debug.luau.
 function methods:getDebugInfo(): { [string]: any }
 	return {
+		api = self.api or "vulkan", -- "vulkan" | "openGL"
+		glContext = self.contextVersion, -- openGL: { major, minor } of the context
+		glsl = self.glsl, -- openGL: the GLSL version the shaders are compiled with
 		width = self.width, height = self.height, fbw = self.fbw, fbh = self.fbh,
 		transparent = self.transparent, transparentActive = self.transparentActive,
 		compositeAlpha = self.compositeAlpha, supportedCompositeAlpha = self.supportedCompositeAlpha,
@@ -226,11 +229,12 @@ end
 	Draws a skybox behind everything that comes after it, into the pixel rect (x, y, w, h): call it before the drawModel calls of the view (they reset only the depth).
 	atlas: the HDR texture of a Skybox (Skybox:upload(renderer), renderer:createHdrTexture) with the six faces (see shaders/sky.frag).
 	o: { right = {x, y, z}, up = {x, y, z}, forward = {x, y, z} (the camera's axes, unit vectors, in the space of the sky), tanHalfY = number (tan of half the vertical field of view),
-	     exposure = number? (1), tonemap = 0 | 1 | 2? (0 clamp, 1 Reinhard, 2 ACES), faceSize = number (texels of a face side) }
+	     exposure = number? (1), tonemap = 0 | 1 | 2? (0 clamp, 1 Reinhard, 2 ACES), faceSize = number (texels of a face side),
+	     orient = number? (the orientation code of the pictures, see scene/skysample.luau; 0), sun = { direction = {x, y, z} (towards the sun, in the space of the sky), radius = radians, color = {r, g, b} (display colour 0..1), glow = 0..1 }? }
 ]]
 function methods:drawSky(atlas: any, x: number, y: number, w: number, h: number, o: any)
 	self:_skyPipeline() -- (made now, not while the frame is replayed)
-	const pc = buffer.create(64)
+	const pc = buffer.create(112)
 	const aspect = w / math.max(h, 1)
 	const tanY = o.tanHalfY
 	for i = 1, 3 do
@@ -244,6 +248,16 @@ function methods:drawSky(atlas: any, x: number, y: number, w: number, h: number,
 	buffer.writef32(pc, 48, o.tonemap or 0)
 	buffer.writef32(pc, 52, 0.5 / math.max(o.faceSize or 1, 1))
 	buffer.writef32(pc, 56, 1 / 2.2)
+	const sun = o.sun
+	if sun ~= nil then
+		for i = 1, 3 do
+			buffer.writef32(pc, 64 + (i - 1) * 4, sun.direction[i])
+			buffer.writef32(pc, 80 + (i - 1) * 4, sun.color[i])
+		end
+		buffer.writef32(pc, 76, sun.radius)
+		buffer.writef32(pc, 92, sun.glow or 0)
+	end
+	buffer.writeu32(pc, 96, math.floor(o.orient or 0))
 	table.insert(self.cmds, { kind = "sky", rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = atlas })
 	self.cur = nil
 end
@@ -348,6 +362,62 @@ function methods:drawOcclusion(x: number, y: number, w: number, h: number, model
 	end
 	self:endLayer()
 	return node
+end
+
+--[[
+	Volumetric light (sun shafts, environment.volLighting): draws the opaque models' depth into a layer and turns it into the light with an effect; the layer is
+	pasted over the picture ADDITIVELY, so call it after the models (and the sky) of the view.
+	  o.shadow given (the `shadow` table of Shadows.shadowFor, with its matrices taking VIEW SPACE (x right, y down, z forward, origin at the camera) to the clip space of
+	  the shadow maps): effects/volshadow.glsl marches every pixel's view ray through the sun's shadow maps, so only the air the sun reaches glows (shafts through windows,
+	  between trees, under bridges), with a phase function (`anisotropy`).
+	  no o.shadow: effects/volight.glsl, screen space "god rays" (sees the sky in the picture only, needs no shadow maps).
+	o: { tanHalfY, far, sunView = { right, down, forward } (direction to the sun in camera space), tint = { r, g, b }, scatter, samples, density, maxDistance, resolution,
+	     shadow, anisotropy (shadow mode), reach, decay, spread (screen mode) }
+]]
+function methods:drawVolumetric(x: number, y: number, w: number, h: number, models: { any }, o: any)
+	if w <= 0 or h <= 0 then
+		return
+	end
+	const tanY = o.tanHalfY
+	const far = math.max(o.far or 1000, 0.01)
+	const layerW: number, layerH: number = self:workSize(o.resolution)
+	const kx, ky = layerW / math.max(self.width, 1), layerH / math.max(self.height, 1)
+	const common: { [string]: any } = {
+		view = { x * kx, y * ky, w * kx, h * ky }, tanHalf = { tanY * w / math.max(h, 1), tanY }, zRange = far,
+		sunView = o.sunView, tint = o.tint, scatter = o.scatter or 1, count = math.clamp(math.floor(o.samples or 32), 4, 64),
+		density = o.density or 0.08, maxDistance = o.maxDistance or 60,
+	}
+	local effects: { any }
+	local shadowEntry: number? = nil
+	if o.shadow ~= nil and o.shadow.ctx ~= nil then
+		-- the rays go through the sun's shadow maps (effects/volshadow.glsl)
+		common.anisotropy = o.anisotropy or 0.5
+		effects = self:effectsFor({ ["volshadow.glsl"] = common })
+		shadowEntry = self:_shadowEntry(o.shadow)
+	else
+		-- screen space shafts (effects/volight.glsl)
+		common.reach = o.reach or 0.9
+		common.decay = o.decay or 0.95
+		common.spread = o.spread or 40
+		effects = self:effectsFor({ ["volight.glsl"] = common })
+	end
+	const node = self:beginLayer({ x, y, w, h }, effects, {}, o.resolution)
+	if shadowEntry ~= nil then
+		node.shadowSet, node.shadowOffset = o.shadow.ctx.set, shadowEntry
+	end
+	local first = true
+	for _, m in models do
+		const dFirst, dCount, skinOffset = self:_detail(m.model, m.lod, m.pose)
+		const pc = buffer.create(96)
+		for i = 1, 16 do
+			buffer.writef32(pc, (i - 1) * 4, m.mvp[i])
+		end
+		buffer.writef32(pc, 76, if skinOffset ~= nil then 1 else 0)
+		buffer.writef32(pc, 80, far)
+		table.insert(self.cmds, { kind = "model", model = m.model, rect = { x, y, w, h }, clip = self.clip, pc = pc, tex = self.white, cull = (m.doubleSided == false), interp = 0, dither = false, clear = if first then "all" else "none", pass = "viewz", drawFirst = dFirst, drawCount = dCount, skinOffset = skinOffset })
+		first = false
+	end
+	self:endLayer()
 end
 
 -- Screen rectangle (x0, y0, x1, y1, in window pixels) that surely contains a model: its bounding sphere's cube projected with mvp, nil when it cannot be told

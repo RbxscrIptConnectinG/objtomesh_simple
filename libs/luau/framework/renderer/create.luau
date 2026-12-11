@@ -26,6 +26,7 @@ const function new(Renderer: any, glfw: any, window: any, options: core.Options?
 	const o: core.Options = options or {}
 	const self: any = setmetatable({}, Renderer)
 	self.glfw, self.window = glfw, window
+	self.api = "vulkan"
 	self.L = vk.open(o.libraryPath)
 	self.maxVerts = o.maxVertices or MAX_VERTICES
 	self.transparent = o.transparent == true

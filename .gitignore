@@ -5,6 +5,7 @@ build
 .DEBUG_ENV
 .real_fuckin_old_build
 .__*
+*.spv
 to_mic.test.luau
 mesh_test
 

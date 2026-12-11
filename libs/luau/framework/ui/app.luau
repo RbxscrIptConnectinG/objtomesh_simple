@@ -24,6 +24,8 @@ export type AppOptions = {
 	resizable: boolean?,
 	glfwPath: string?,
 	renderer: any?,
+	renderAPI: ("vulkan" | "openGL")?, -- the graphics API, default "vulkan". "openGL" = the OpenGL backend (renderer/gl) for machines without Vulkan: needs OpenGL 3.3 core, GLSL shaders (no shaderc), see renderer/gl/init.luau
+	glVersion: { number }?, -- renderAPI = "openGL": the context version { major, minor } to ask for (default { 3, 3 }); a newer one changes only the GLSL version the shaders are compiled with
 	font: any?, -- default font: path to a .ttf/.otf file, a buffer holding one, or a font object
 	-- shaders: "folder"                                  folder with ui.vert ui.frag model.vert model.frag model_dither.frag
 	--          { libraryPath = "shaderc_shared.dll",     where the shaderc library is (optional, searched automatically otherwise)
@@ -45,9 +47,14 @@ export type AppOptions = {
 -- `framework` is the ui module (see init.luau): the renderer proxy hands it out as `renderer.UIFW`.
 const function createApp(framework: any, opts: AppOptions?)
 	const o: AppOptions = opts or {}
+	const renderAPI: string = o.renderAPI or (if o.renderer ~= nil then o.renderer.renderAPI else nil) or "vulkan"
+	if renderAPI ~= "vulkan" and renderAPI ~= "openGL" then
+		error(`createApp: renderAPI must be "vulkan" or "openGL" (got {tostring(renderAPI)})`, 2)
+	end
 	glfw.init(o.glfwPath)
 	const window, err = glfw.createWindow(o.width or WINDOW.width, o.height or WINDOW.height, o.title or WINDOW.title, {
-		noApi = true,
+		noApi = renderAPI ~= "openGL",
+		glVersion = if renderAPI == "openGL" then (o.glVersion or { 3, 3 }) else nil,
 		resizable = o.resizable,
 		visible = if o.transparent then false else nil,
 		transparent = o.transparent,
@@ -85,6 +92,10 @@ const function createApp(framework: any, opts: AppOptions?)
 	end
 	if o.transparent then
 		rendererOptions.transparent = true
+	end
+	rendererOptions.renderAPI = renderAPI
+	if renderAPI == "openGL" then
+		rendererOptions.glVersion = o.glVersion or rendererOptions.glVersion or { 3, 3 }
 	end
 	const ok, renderer = pcall(Renderer.new, glfw, window, rendererOptions)
 	if not ok then

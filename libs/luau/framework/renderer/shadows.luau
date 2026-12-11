@@ -776,6 +776,32 @@ end
 -- Contexts
 --------------------------------------------------------------------------
 
+-- The descriptor set a shadow context keeps its sun block + maps in (the OpenGL backend overrides these two).
+function methods:_newShadowSet(): any
+	return ffi.scope(function(a)
+		vk.check(
+			self.L.vkAllocateDescriptorSets(
+				self.dev,
+				vk.new("VkDescriptorSetAllocateInfo", {
+					sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO,
+					descriptorPool = self.shadowPool,
+					descriptorSetCount = 1,
+					pSetLayouts = vk.ptrArray({ self.shadowDsl }, a),
+				}, a),
+				self.out
+			),
+			"vkAllocateDescriptorSets (shadow context)"
+		)
+		return self.out:readptr(0)
+	end)
+end
+
+function methods:_freeShadowSet(set: any)
+	ffi.scope(function(a)
+		self.L.vkFreeDescriptorSets(self.dev, self.shadowPool, 1, vk.ptrArray({ set }, a))
+	end)
+end
+
 --[[
 	renderer:createShadowContext(options?) -> ShadowContext
 	options: size = resolution (pixels per side) of the dynamic map (default 2048; the device limit is renderer:maxShadowSize()).
@@ -818,22 +844,7 @@ function methods:createShadowContext(options: { size: number? }?): any
 		},
 	}, Context)
 	ctx.dyn = self:_makeShadowMap(size, true)
-	ffi.scope(function(a)
-		vk.check(
-			self.L.vkAllocateDescriptorSets(
-				self.dev,
-				vk.new("VkDescriptorSetAllocateInfo", {
-					sType = C.ST_DESCRIPTOR_SET_ALLOCATE_INFO,
-					descriptorPool = self.shadowPool,
-					descriptorSetCount = 1,
-					pSetLayouts = vk.ptrArray({ self.shadowDsl }, a),
-				}, a),
-				self.out
-			),
-			"vkAllocateDescriptorSets (shadow context)"
-		)
-		ctx.set = self.out:readptr(0)
-	end)
+	ctx.set = self:_newShadowSet()
 	ctx:_writeSet()
 	table.insert(self.shadowCtxs, ctx)
 	return ctx
@@ -856,7 +867,7 @@ end
 ]]
 function Context:setLightmap(texture: any?, sunFromMap: boolean?, indirectColor: { number }?)
 	const r = self.renderer
-	r.L.vkDeviceWaitIdle(r.dev)
+	r:waitIdle()
 	self.lightmap = texture
 	self.lightmapColor = if texture ~= nil then indirectColor else nil -- the average colour of the light in the shadows of the atlas (scene/shadows.luau gives it to the moving models)
 	self.sunFromMap = texture ~= nil and sunFromMap == true -- the atlas holds the sun WITHOUT shadows: the baked map shadows the lightmapped models too (scene/shadows.luau shadowFor)
@@ -884,7 +895,7 @@ function Context:setSize(size: number)
 	if n == self.dyn.size then
 		return
 	end
-	r.L.vkDeviceWaitIdle(r.dev)
+	r:waitIdle()
 	r:_destroyShadowMap(self.dyn)
 	self.dyn = r:_makeShadowMap(n, true)
 	self:_writeSet()
@@ -894,7 +905,7 @@ end
 function Context:bake(casters: { Caster }, resolution: number?, softness: number?): number
 	const r = self.renderer
 	const n = r:_clampShadowSize(resolution or self.dyn.size)
-	r.L.vkDeviceWaitIdle(r.dev)
+	r:waitIdle()
 	if self.baked ~= nil then
 		r:_destroyShadowMap(self.baked)
 		self.baked = nil
@@ -913,7 +924,7 @@ function Context:clearBaked()
 	if self.baked == nil then
 		return
 	end
-	r.L.vkDeviceWaitIdle(r.dev)
+	r:waitIdle()
 	r:_destroyShadowMap(self.baked)
 	self.baked = nil
 	self:_writeSet()
@@ -926,15 +937,13 @@ function Context:destroy()
 		return
 	end
 	table.remove(r.shadowCtxs, index)
-	r.L.vkDeviceWaitIdle(r.dev)
+	r:waitIdle()
 	if self.baked ~= nil then
 		r:_destroyShadowMap(self.baked)
 		self.baked = nil
 	end
 	r:_destroyShadowMap(self.dyn)
-	ffi.scope(function(a)
-		r.L.vkFreeDescriptorSets(r.dev, r.shadowPool, 1, vk.ptrArray({ self.set }, a))
-	end)
+	r:_freeShadowSet(self.set)
 end
 
 return {

@@ -441,15 +441,19 @@ function methods:_capture(req: any): any
 		)
 	end
 
+	return self:_withCaptureCanvas(cw, ch, function(canvas)
+		return self:_captureWork(req, canvas, cw, ch)
+	end)
+end
+
+-- Makes the canvas of a screenshot (the same kind of image as an effect layer, with a depth image of its own size), runs fn(canvas) and frees it again. Returns what fn returns.
+function methods:_withCaptureCanvas(cw: number, ch: number, fn: (any) -> any): any
 	const L, dev = self.L, self.dev
 	L.vkDeviceWaitIdle(dev)
-	-- the canvas: the same kind of image as an effect layer (its render pass clears it), with a depth image of its own size
 	const depth = self:_makeImage(cw, ch, self.depthFormat, C.IMAGE_DEPTH_ATTACHMENT, C.MEM_DEVICE_LOCAL)
 	const depthView = self:_makeView(depth.image, self.depthFormat, if self.hasStencil then 6 else C.ASPECT_DEPTH)
 	const canvas = self:_newTarget(cw, ch, { transferSrc = true, depthView = depthView })
-	const ok, res = pcall(function()
-		return self:_captureWork(req, canvas, cw, ch)
-	end)
+	const ok, res = pcall(fn, canvas)
 	self.targetW, self.targetH = nil, nil
 	L.vkDeviceWaitIdle(dev)
 	self:_destroyTarget(canvas)

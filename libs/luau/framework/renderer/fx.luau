@@ -101,7 +101,13 @@ function M.parse(source: string, where: string): any
 	const settings: { any } = {}
 	const seen: { [string]: boolean } = {}
 	const out: { string } = {}
+	local usesShadow = false
 	for _, line in string.split(source, "\n") do
+		if string.match(line, "^%s*#pragma%s+shadow%s*$") then
+			usesShadow = true -- the effect reads the sun's shadow maps (set 3, see SHADOW_BLOCK); only made for the volumetric light (Renderer:drawVolumetric)
+			table.insert(out, "")
+			continue
+		end
 		local pragma = string.match(line, "^%s*#pragma%s+setting%s+(.-)%s*$")
 		if pragma then
 			pragma = string.gsub(pragma, "//.*$", "")
@@ -136,10 +142,18 @@ function M.parse(source: string, where: string): any
 		error(`{where}: settings need {offset - SETTINGS_START} bytes, the limit is {M.PUSH_SIZE - SETTINGS_START}`, 0)
 	end
 	const body = table.concat(out, "\n")
-	return { settings = settings, body = body, usesPrevious = string.find(body, "previous%s*%(") ~= nil }
+	return { settings = settings, body = body, usesPrevious = string.find(body, "previous%s*%(") ~= nil, usesShadow = usesShadow }
 end
 
-const function prologue(settings: { any }): string
+-- `#pragma shadow`: the sun and its shadow maps of the draw, the block of shaders/shadow.glsl (keep both in step) in set 3 instead of 5. The mat4s map the space of the
+-- effect's own choosing to the clip space of the maps (Renderer:drawVolumetric passes view space).
+const SHADOW_BLOCK = table.concat({
+	"layout(set = 3, binding = 0, std140) uniform ShadowBlock { mat4 dyn; mat4 baked; vec4 sunColor; vec4 ambient; vec4 params; vec4 params2; vec4 params3; vec4 params4; vec4 params5; } sh;",
+	"layout(set = 3, binding = 1) uniform sampler2D shadowDynTex;",
+	"layout(set = 3, binding = 2) uniform sampler2D shadowBakedTex;",
+}, "\n")
+
+const function prologue(settings: { any }, usesShadow: boolean): string
 	const members, defines = {}, {}
 	for _, s in settings do
 		const t = TYPES[s.kind]
@@ -153,6 +167,7 @@ const function prologue(settings: { any }): string
 		"layout(set = 2, binding = 0) uniform sampler2D u_original;",
 		"layout(push_constant) uniform FX { vec2 u_resolution; float u_time; float u_dt; vec2 u_mouse; uint u_frame; float u_pad0; "
 			.. table.concat(members, " ") .. " } fx;",
+		if usesShadow then SHADOW_BLOCK else "",
 		"layout(location = 0) in vec2 vUV;",
 		"layout(location = 0) out vec4 outColor;",
 		"#define resolution fx.u_resolution",
@@ -249,13 +264,14 @@ function M.load(renderer: any, path: string | buffer): any
 		error(`vkui shaders: cannot find effect shader "{path}" (looked in: {table.concat(candidates, ", ")})`, 0)
 	end
 	const parsed = M.parse(text, found)
-	const spirv, err = shaderLoader.compile(prologue(parsed.settings) .. parsed.body, "frag", found)
-	if not spirv then
-		error(`vkui shaders: {err}`, 0)
+	const source = prologue(parsed.settings, parsed.usesShadow) .. parsed.body
+	const ok, pipeline = pcall(renderer._compileEffect, renderer, source, found) -- the renderer turns the GLSL into its pipeline (SPIR-V for Vulkan, a linked program for OpenGL)
+	if not ok then
+		error(`vkui shaders: {tostring(pipeline)}`, 0)
 	end
 	const entry = {
-		path = found, settings = parsed.settings, usesPrevious = parsed.usesPrevious, byName = {},
-		pipeline = renderer:_createEffectPipeline(spirv), warned = {},
+		path = found, settings = parsed.settings, usesPrevious = parsed.usesPrevious, usesShadow = parsed.usesShadow, byName = {},
+		pipeline = pipeline, warned = {},
 	}
 	for _, s in parsed.settings do
 		entry.byName[s.name] = s

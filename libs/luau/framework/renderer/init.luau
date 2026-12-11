@@ -41,6 +41,7 @@ const layers = require("@self/layers")
 const shadows = require("@self/shadows")
 const skin = require("@self/skin")
 const capture = require("@self/capture")
+const glRenderer = require("@self/gl")
 
 export type Options = core.Options
 
@@ -68,8 +69,11 @@ for _, part in {
 	end
 end
 
--- Renderer.new(glfw, window, options?): see the usage above and `Options`.
+-- Renderer.new(glfw, window, options?): see the usage above and `Options`. With options.renderAPI = "openGL" the OpenGL backend (gl/) is made instead: the window needs an OpenGL context.
 function Renderer.new(glfw: any, window: any, options: Options?): any
+	if options ~= nil and options.renderAPI == "openGL" then
+		return glRenderer.new(glfw, window, options)
+	end
 	return create.new(Renderer, glfw, window, options)
 end
 

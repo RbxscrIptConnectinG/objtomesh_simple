@@ -236,7 +236,7 @@ function Model:destroy()
 		return
 	end
 	r.models[self] = nil
-	r.L.vkDeviceWaitIdle(r.dev)
+	r:waitIdle()
 	r:_destroyBuffer(self.buf)
 end
 

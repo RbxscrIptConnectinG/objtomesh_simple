@@ -1,8 +1,8 @@
-local types = require("@toMesh/types")
-local sift = require("@pkgs/Sift")
+const types = require("@toMesh/types")
+const sift = require("@pkgs/Sift")
 return function(app: types.App, arguments)
 	if #arguments > 0 then
-		local globals = {
+		const globals = {
 			outputPath = nil,
 			inputs = {},
 		}

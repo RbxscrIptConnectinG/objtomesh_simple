@@ -37,7 +37,7 @@
 	Sun: scene.sun = Sun.new({ yaw = math.rad(40), pitch = math.rad(50) }) or world:setSun{...}; a plain table { yaw =, pitch =, color =, intensity = } works too.
 	yaw / pitch are RADIANS (pitch = height above the horizon). The sun replaces `light` (per-pixel lighting, ambient, shadows) and is not drawn: there is no sky.
 	Environment: world.environment (every World has one; or world:setEnvironment{...}, or a plain table `environment = { ... }` in a table scene) holds what is not the sun:
-	ambient (colour), ambientIntensity, nightAmbient, shadows, shadowStrength, shadowSize, softness, bakedSoftness, shadowFill, shadowFillRadius, shadowTint, lightmapTint, shadowDetail, bias and ambientOcclusion (false | true | { radius, intensity,
+	ambient (colour), ambientIntensity, nightAmbient, shadows, shadowStrength, shadowSize, softness, bakedSoftness, shadowFill, shadowFillRadius, shadowTint, lightmapTint, shadowDetail, bias, volLighting ({ enabled, intensity, tint, samples, reach, decay, spread, density, maxDistance, resolution }: sun shafts, see environment.luau) and ambientOcclusion (false | true | { radius, intensity,
 	power, bias, samples, blur, directLight }: screen space ambient occlusion that darkens the ambient light of the opaque models). See entities/environment.luau.
 	Shadows: models are shadowed dynamically (redrawn every frame) unless they have static = true and world:bake(renderer, { resolution = 4096 }) was called, which draws
 	their shadows once into a separate, sharper map. Full description: shadows.luau, options: entities/sun.luau.

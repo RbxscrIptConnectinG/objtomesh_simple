@@ -133,7 +133,7 @@ function methods:_history(key: any, index: number, path: string, tw: number, th:
 	const id = `{index}:{path}`
 	local e = h.entries[id]
 	if e ~= nil and (e.t[1].w ~= tw or e.t[1].h ~= th) then -- the effect's resolution changed: start over at the new size
-		self.L.vkDeviceWaitIdle(self.dev)
+		self:waitIdle()
 		for _, t in e.t do
 			self:_destroyTarget(t)
 		end
@@ -143,15 +143,20 @@ function methods:_history(key: any, index: number, path: string, tw: number, th:
 	if not e then
 		e = { t = { self:_newTarget(tw, th), self:_newTarget(tw, th) }, cur = 1 }
 		h.entries[id] = e
-		const L = self.L
-		self:_oneTime(function(cb)
-			for _, t in e.t do
-				self:_beginPass(cb, self.fxPass, t.fbFx, 1, t.w, t.h)
-				L.vkCmdEndRenderPass(cb)
-			end
-		end)
+		self:_clearHistory(e.t)
 	end
 	return e
+end
+
+-- Both images of a new history entry start transparent.
+function methods:_clearHistory(targets: { any })
+	const L = self.L
+	self:_oneTime(function(cb)
+		for _, t in targets do
+			self:_beginPass(cb, self.fxPass, t.fbFx, 1, t.w, t.h)
+			L.vkCmdEndRenderPass(cb)
+		end
+	end)
 end
 
 -- History of elements that were not drawn for a while is freed (checked every 300 frames), and so are pooled images that nothing has used for 600 frames
@@ -177,7 +182,7 @@ function methods:_sweepHistory()
 	if #stale == 0 and #idle == 0 then
 		return
 	end
-	self.L.vkDeviceWaitIdle(self.dev)
+	self:waitIdle()
 	for _, t in idle do
 		self:_destroyTarget(t)
 	end
@@ -265,6 +270,11 @@ function methods:_renderLayer(cb: any, node: any)
 		self.setArr2:writeptr(8, prevSet)
 		self.setArr2:writeptr(16, layer.set) -- original(): the layer is kept until the whole chain has run
 		L.vkCmdBindDescriptorSets(cb, 0, self.fxLayout, 0, 3, self.setArr2, 0, nil)
+		if e.fx.usesShadow then -- set 3: the sun and its shadow maps (the null set = no sun, nothing is lit by shadows)
+			self.setArr:writeptr(0, node.shadowSet or self.shadowNullSet)
+			self.dynOffArr:writeu32(0, node.shadowOffset or self:_shadowNullOffset())
+			L.vkCmdBindDescriptorSets(cb, 0, self.fxLayout, 3, 1, self.setArr, 1, self.dynOffArr)
+		end
 		L.vkCmdPushConstants(cb, self.fxLayout, C.SHADER_FRAGMENT, 0, fxLoader.PUSH_SIZE, pc)
 		L.vkCmdDraw(cb, 3, 1, 0, 0)
 		L.vkCmdEndRenderPass(cb)
@@ -369,7 +379,7 @@ function methods:_replay(cb: any, list: { any })
 					L.vkCmdBindPipeline(cb, 0, self.skyPipeline)
 					self:_setViewport(cb, mx * kx, my * ky, mw * kx, mh * ky)
 					scissor(vx0, vy0, vx1 - vx0, vy1 - vy0)
-					L.vkCmdPushConstants(cb, self.skyLayout, C.SHADER_FRAGMENT, 0, 64, cmd.pc)
+					L.vkCmdPushConstants(cb, self.skyLayout, C.SHADER_FRAGMENT, 0, 112, cmd.pc)
 					self.setArr:writeptr(0, cmd.tex.set)
 					L.vkCmdBindDescriptorSets(cb, 0, self.skyLayout, 0, 1, self.setArr, 0, nil)
 					L.vkCmdDraw(cb, 3, 1, 0, 0)

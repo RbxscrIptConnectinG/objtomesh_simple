@@ -41,6 +41,8 @@
 	  chop = 4             luxels per patch side (vrad: -chop)           extra = true   supersampled luxels (2 x 2 sun samples; vrad: -noextra turns it off)
 	  extrasky = 1         multiplies the 32 sky rays (vrad: -extrasky; 16 = "-final")      softsun = 1.5   the sun's size in degrees (vrad: -softsun; 0 = hard)
 	  maxPatches = 2000    the patches get coarser when there would be more than this (the transfers cost about maxPatches^2 / 2 rays at most)
+	  (zune.math is used where it is there: up to 5000 patches the bounces are dense dot products, the smoothing sums, the atlas colour bytes and the largest light are bulk operations)
+	  bounceScale = 1      multiplies the light that comes from the bounces (not the sun, not the sky): 1 is physical, 3 to 6 makes a room that only gets sun through a window glow; Quake2 and Hybrid have it too
 	  interpolation = "Bilinear" | "Nearest"   the patch light between patch centres, or flat per patch
 
 	"Quake2" (qrad3 / ArghRad): coarse luxels, hard shadows, patch radiosity with a fixed number of bounces and 8 bit LINEAR lightmaps: the light is raised to `minLight` (plus a little noise),
@@ -72,6 +74,11 @@
 	                       Needs the shadow map: with shadows = false and no shadow map yet it falls back to "Lightmap". With "Map" shadowSmooth is not used
 	  shadowSmooth = 0     the same for the SUN's light: blurs the edges of its shadows (0 = off; 1 .. 3 turns the fuzzy, noisy edge of a dense lightmap into a clean soft one;
 	                       the bigger, the wider the penumbra. A real penumbra from a big sun (sunAngle / softsun) is wider the further the shadow is from its caster, this one is the same everywhere)
+	  threads = nil        worker threads (zune.thread) for the rays: nil (or below 0) = automatic: cpuLimit of the CPU's physical cores (at least 1 worker), 0 = one thread, n = n workers.
+	  cpuLimit = 0.5       with automatic threads: the share (0.05 .. 1) of the CPU's physical cores that the workers may use; the rest stays free for the program and the computer.
+	                       The workers run at low priority, and while they run the bake gives back its time slice at once instead of waiting. The luxel passes,
+	                       the visibility rays between patches and the final gather run in the workers, the big data goes through shared memory (zune.mem.shared). The light is the same as
+	                       with one thread (every luxel has its own random numbers); a worker that fails (or a Zune without threads) only means the bake does that part itself
 	  onProgress           function(fraction) called now and then
 
 	Examples
@@ -81,20 +88,27 @@
 
 	Speed (Luau does very roughly a million rays per second): "Gather" about sunSamples + rays * (bounces + 1) rays per luxel; "Source" / "Quake2": the direct light per luxel (sun samples
 	+ sky rays, no more per bounce) plus about maxPatches^2 / 4 visibility rays once; "Hybrid": that plus finalGather rays per luxel. Fewer rays / luxels for a preview. The job can be
-	stepped in small slices, so the program stays responsive.
+	stepped in small slices, so the program stays responsive. With worker threads (`threads`) the rays are about as many times faster as there are workers (the BVH, the charts and the smoothing
+	still run on one thread).
 
 ]]
 
 const Model = require("./entities/model")
 const Sun = require("./entities/sun")
 const Environment = require("./entities/environment")
-const Raycast = require("./raycast")
+const Bvh = require("./bvh")
+const Kernel = require("./bakekernel")
+const Pool = require("./bakepool")
+const SkySample = require("./skysample")
 const Shadows = require("./shadows")
 const Skybox = require("./skybox")
 
 const VERTEX = 32 -- bytes per vertex of the world buffer: position (3 x f32), normal (3), uv = atlas position (2)
 const PAD = 2 -- luxels around every chart
 const DILATE = 3 -- how far chart edges are spread outwards
+const DENSE_PATCHES = 5000 -- up to this many patches the bounces use a dense matrix (P * P * 4 bytes: 100 MB at 5000) and zune.math.dotF32
+const mem = zune.mem
+const mathLib = zune.math -- (nil on a Zune without it: the loops in Luau are used then)
 
 -- Every method has the same common fields (texelsPerUnit, maxSize, bias, maxChartAngle, onProgress) and options of its own (written out per type: unions of intersections do not
 -- check well). Four methods (`method`); every one has options of its own (see the header). `method` left out = "Gather".
@@ -109,6 +123,9 @@ export type GatherOptions = {
 	shadowResolution: number?,
 	sunShadows: ("Map" | "Lightmap")?,
 	onProgress: ((number) -> ())?,
+	threads: number?,
+	cpuLimit: number?,
+	checkGeometry: boolean?, -- warn about faces of two models that lie in the same place (default true)
 	method: "Gather"?,
 	rays: number?,
 	bounces: number?,
@@ -127,6 +144,9 @@ export type SourceOptions = {
 	shadowResolution: number?,
 	sunShadows: ("Map" | "Lightmap")?,
 	onProgress: ((number) -> ())?,
+	threads: number?,
+	cpuLimit: number?,
+	checkGeometry: boolean?, -- warn about faces of two models that lie in the same place (default true)
 	method: "Source",
 	bounces: number?,
 	threshold: number?,
@@ -135,6 +155,7 @@ export type SourceOptions = {
 	extrasky: number?,
 	softsun: number?,
 	maxPatches: number?,
+	bounceScale: number?,
 	interpolation: "Bilinear" | "Nearest"?,
 }
 
@@ -149,6 +170,9 @@ export type Quake2Options = {
 	shadowResolution: number?,
 	sunShadows: ("Map" | "Lightmap")?,
 	onProgress: ((number) -> ())?,
+	threads: number?,
+	cpuLimit: number?,
+	checkGeometry: boolean?, -- warn about faces of two models that lie in the same place (default true)
 	method: "Quake2",
 	softsun: number?,
 	sunSamples: number?,
@@ -162,6 +186,7 @@ export type Quake2Options = {
 	overbright: number?,
 	skyRays: number?,
 	maxPatches: number?,
+	bounceScale: number?,
 	interpolation: "Bilinear" | "Nearest"?,
 }
 
@@ -176,6 +201,9 @@ export type HybridOptions = {
 	shadowResolution: number?,
 	sunShadows: ("Map" | "Lightmap")?,
 	onProgress: ((number) -> ())?,
+	threads: number?,
+	cpuLimit: number?,
+	checkGeometry: boolean?, -- warn about faces of two models that lie in the same place (default true)
 	method: "Hybrid",
 	bounces: number?,
 	threshold: number?,
@@ -185,6 +213,7 @@ export type HybridOptions = {
 	softsun: number?,
 	finalGather: number?,
 	maxPatches: number?,
+	bounceScale: number?,
 }
 
 export type Options = GatherOptions | SourceOptions | Quake2Options | HybridOptions
@@ -197,12 +226,12 @@ export type Job = {
 	step: (Job, number?) -> boolean,
 	cancel: (Job) -> (),
 	_co: thread?,
+	_cleanup: ((Job) -> ())?,
 	_budget: number,
 	_slice: number,
 }
 
-type ChartGrid =
-	{ ox: number, oy: number, cw: number, chh: number, gw: number, gh: number, cells: { [number]: number } }
+type ChartGrid = { ox: number, oy: number, cw: number, chh: number, gw: number, gh: number, cells: { [number]: number } }
 
 type Config = {
 	method: string,
@@ -219,9 +248,12 @@ type Config = {
 	threshold: number, -- patch radiosity stops when a bounce changes the light by less than this share
 	chop: number, -- patch size in luxels
 	maxPatches: number,
+	bounceScale: number, -- the light from the bounces is multiplied by this (patch methods)
 	smooth: number, -- blur radius of the sky / bounce light in luxels (0 = off)
 	shadowSmooth: number, -- blur radius of the sun's light (its shadows) in luxels (0 = off)
 	sunShadows: "Map" | "Lightmap", -- see the option
+	threads: number?, -- worker threads (nil = automatic, 0 = none)
+	cpuLimit: number, -- with automatic threads: the share of the CPU's physical cores the workers may use
 	interpolation: "Bilinear" | "Nearest",
 	finalGather: number, -- Hybrid: rays per luxel
 	encoding: "Sqrt" | "Linear8",
@@ -251,67 +283,23 @@ const function nextPowerOfTwo(n: number): number
 	return p
 end
 
--- A tangent frame around a unit normal.
-const function frame(n: vector): (vector, vector)
-	const helper = if math.abs(n.x) > 0.9 then vector.create(0, 1, 0) else vector.create(1, 0, 0)
-	const t = vector.normalize(vector.cross(helper, n))
-	return t, vector.cross(n, t)
-end
+-- A tangent frame around a unit normal, and the random numbers of the bake (the kernel needs the same ones).
+const frame = Kernel.frame
+const xorshift = Kernel.xorshift
 
 --------------------------------------------------------------------------
 -- options: every method is a set of defaults for the same parts (direct light, sky, indirect solver, encoding)
 --------------------------------------------------------------------------
 
-const COMMON_KEYS: { [string]: boolean } = {
-	method = true,
-	texelsPerUnit = true,
-	maxSize = true,
-	bias = true,
-	maxChartAngle = true,
-	smooth = true,
-	shadowSmooth = true,
-	shadows = true,
-	shadowResolution = true,
-	sunShadows = true,
-	onProgress = true,
-}
+const COMMON_KEYS: { [string]: boolean } = { checkGeometry = true, method = true, texelsPerUnit = true, maxSize = true, bias = true, maxChartAngle = true, smooth = true, shadowSmooth = true, shadows = true, shadowResolution = true, sunShadows = true, onProgress = true, threads = true, cpuLimit = true }
 const METHOD_KEYS: { [string]: { [string]: boolean } } = {
 	Gather = { rays = true, bounces = true, sunSamples = true, sunAngle = true },
-	Source = {
-		bounces = true,
-		threshold = true,
-		chop = true,
-		extra = true,
-		extrasky = true,
-		softsun = true,
-		maxPatches = true,
-		interpolation = true,
-	},
+	Source = { bounces = true, threshold = true, chop = true, extra = true, extrasky = true, softsun = true, maxPatches = true, interpolation = true, bounceScale = true },
 	Quake2 = {
-		bounces = true,
-		chop = true,
-		extra = true,
-		lightScale = true,
-		ambient = true,
-		minLight = true,
-		maxLight = true,
-		overbright = true,
-		skyRays = true,
-		maxPatches = true,
-		interpolation = true,
-		softsun = true,
-		sunSamples = true,
+		bounces = true, chop = true, extra = true, lightScale = true, ambient = true, minLight = true, maxLight = true, overbright = true, skyRays = true,
+		maxPatches = true, interpolation = true, softsun = true, sunSamples = true, bounceScale = true,
 	},
-	Hybrid = {
-		bounces = true,
-		threshold = true,
-		chop = true,
-		extra = true,
-		extrasky = true,
-		softsun = true,
-		finalGather = true,
-		maxPatches = true,
-	},
+	Hybrid = { bounces = true, threshold = true, chop = true, extra = true, extrasky = true, softsun = true, finalGather = true, maxPatches = true, bounceScale = true },
 }
 
 -- the sub-sample offsets (in luxels, from the luxel's centre): Source / Hybrid use 2 x 2, Quake 2's -extra uses the centre and the four corners at 0.25
@@ -349,6 +337,7 @@ const function resolve(o: any): Config
 		error(`lightmap: sunShadows must be "Map" or "Lightmap" (got {tostring(o.sunShadows)})`, 0)
 	end
 	const quake = method == "Quake2"
+	const threads = number(o.threads, "threads", -1, -1, 256) -- (below 0 = automatic)
 	const patches = method ~= "Gather"
 	const soft = number(o.softsun, "softsun", 1.5, 0, 45) -- degrees across
 	const cfg: Config = {
@@ -366,9 +355,12 @@ const function resolve(o: any): Config
 		threshold = 0,
 		chop = 4,
 		maxPatches = 2000,
+		bounceScale = 1,
 		smooth = number(o.smooth, "smooth", 0, 0, 8),
 		shadowSmooth = number(o.shadowSmooth, "shadowSmooth", 0, 0, 8),
 		sunShadows = sunShadows,
+		threads = if threads < 0 then nil else math.floor(threads),
+		cpuLimit = number(o.cpuLimit, "cpuLimit", 0.5, 0.05, 1),
 		interpolation = interpolation,
 		finalGather = 32,
 		encoding = "Sqrt",
@@ -386,6 +378,7 @@ const function resolve(o: any): Config
 	else
 		cfg.chop = math.floor(number(o.chop, "chop", if method == "Hybrid" then 8 else 4, 1, 64))
 		cfg.maxPatches = math.floor(number(o.maxPatches, "maxPatches", 2000, 16, 20000))
+		cfg.bounceScale = number(o.bounceScale, "bounceScale", 1, 0, 64)
 		cfg.indirect = if method == "Hybrid" then "Hybrid" else "Patches"
 		if quake then
 			-- qrad3: 8 bounces, hard shadows (-extra = 5 samples), 8 bit linear lightmaps with a hue-keeping clamp, 4 luxels per patch (64 units / 16 per luxel)
@@ -418,34 +411,11 @@ const function resolve(o: any): Config
 	return cfg
 end
 
-const function xorshift(s: number): number
-	local v = bit32.bxor(s, bit32.lshift(s, 13))
-	v = bit32.bxor(v, bit32.rshift(v, 17))
-	return bit32.bxor(v, bit32.lshift(v, 5))
-end
-
 --------------------------------------------------------------------------
 -- unwrapping
 --------------------------------------------------------------------------
 
-type Chart = {
-	tris: { number },
-	ox: number,
-	oy: number,
-	oz: number,
-	ux: number,
-	uy: number,
-	uz: number,
-	vx: number,
-	vy: number,
-	vz: number,
-	minU: number,
-	minV: number,
-	w: number,
-	h: number,
-	px: number,
-	py: number,
-}
+type Chart = { tris: { number }, ox: number, oy: number, oz: number, ux: number, uy: number, uz: number, vx: number, vy: number, vz: number, minU: number, minV: number, w: number, h: number, px: number, py: number }
 
 -- Groups the triangles first .. first + count - 1 of the world buffer into charts and flattens them (the projection axes and the rectangle in world units). Returns the charts.
 const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: number): { Chart }
@@ -455,12 +425,7 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 	local unique = 0
 	for i = 0, count * 3 - 1 do
 		const o = (first * 3 + i) * VERTEX
-		const key = string.format(
-			"%d,%d,%d",
-			math.floor(buffer.readf32(wbuf, o) * 1000 + 0.5),
-			math.floor(buffer.readf32(wbuf, o + 4) * 1000 + 0.5),
-			math.floor(buffer.readf32(wbuf, o + 8) * 1000 + 0.5)
-		)
+		const key = string.format("%d,%d,%d", math.floor(buffer.readf32(wbuf, o) * 1000 + 0.5), math.floor(buffer.readf32(wbuf, o + 4) * 1000 + 0.5), math.floor(buffer.readf32(wbuf, o + 8) * 1000 + 0.5))
 		local id = weld[key]
 		if id == nil then
 			unique += 1
@@ -476,14 +441,8 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 	for t = 0, count - 1 do
 		const o = (first + t) * 3 * VERTEX
 		const ax, ay, az = buffer.readf32(wbuf, o), buffer.readf32(wbuf, o + 4), buffer.readf32(wbuf, o + 8)
-		const e1x, e1y, e1z =
-			buffer.readf32(wbuf, o + VERTEX) - ax,
-			buffer.readf32(wbuf, o + VERTEX + 4) - ay,
-			buffer.readf32(wbuf, o + VERTEX + 8) - az
-		const e2x, e2y, e2z =
-			buffer.readf32(wbuf, o + 2 * VERTEX) - ax,
-			buffer.readf32(wbuf, o + 2 * VERTEX + 4) - ay,
-			buffer.readf32(wbuf, o + 2 * VERTEX + 8) - az
+		const e1x, e1y, e1z = buffer.readf32(wbuf, o + VERTEX) - ax, buffer.readf32(wbuf, o + VERTEX + 4) - ay, buffer.readf32(wbuf, o + VERTEX + 8) - az
+		const e2x, e2y, e2z = buffer.readf32(wbuf, o + 2 * VERTEX) - ax, buffer.readf32(wbuf, o + 2 * VERTEX + 4) - ay, buffer.readf32(wbuf, o + 2 * VERTEX + 8) - az
 		const cx, cy, cz = e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x
 		const l = math.sqrt(cx * cx + cy * cy + cz * cz)
 		if l > 1e-12 then
@@ -540,9 +499,7 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 		end
 		const len = math.sqrt(ax * ax + ay * ay + az * az)
 		const n = if len > 1e-9 then vector.create(ax / len, ay / len, az / len) else vector.create(sx, sy, sz)
-		const ref = if math.abs(n.y) >= math.abs(n.x) and math.abs(n.y) >= math.abs(n.z)
-			then vector.create(1, 0, 0)
-			else vector.create(0, 1, 0)
+		const ref = if math.abs(n.y) >= math.abs(n.x) and math.abs(n.y) >= math.abs(n.z) then vector.create(1, 0, 0) else vector.create(0, 1, 0)
 		const u = vector.normalize(ref - n * vector.dot(ref, n))
 		const v = vector.cross(n, u)
 		-- rectangle of the chart in the plane (origin = world origin: only differences matter)
@@ -553,8 +510,7 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 		for _, t in tris do
 			for k = 0, 2 do
 				const o = ((first + t - 1) * 3 + k) * VERTEX
-				const p =
-					vector.create(buffer.readf32(wbuf, o), buffer.readf32(wbuf, o + 4), buffer.readf32(wbuf, o + 8))
+				const p = vector.create(buffer.readf32(wbuf, o), buffer.readf32(wbuf, o + 4), buffer.readf32(wbuf, o + 8))
 				const pu, pv = vector.dot(p, u), vector.dot(p, v)
 				minU = math.min(minU, pu)
 				maxU = math.max(maxU, pu)
@@ -563,22 +519,8 @@ const function makeCharts(wbuf: buffer, first: number, count: number, cosLimit: 
 			end
 		end
 		table.insert(charts, {
-			tris = tris,
-			ox = 0,
-			oy = 0,
-			oz = 0,
-			ux = u.x,
-			uy = u.y,
-			uz = u.z,
-			vx = v.x,
-			vy = v.y,
-			vz = v.z,
-			minU = minU,
-			minV = minV,
-			w = maxU - minU,
-			h = maxV - minV,
-			px = 0,
-			py = 0,
+			tris = tris, ox = 0, oy = 0, oz = 0, ux = u.x, uy = u.y, uz = u.z, vx = v.x, vy = v.y, vz = v.z,
+			minU = minU, minV = minV, w = maxU - minU, h = maxV - minV, px = 0, py = 0,
 		})
 	end
 	return charts
@@ -640,9 +582,10 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 	end
 
 	local lastReport = 0.0
-	const function tick(fraction: number)
-		job.progress = math.clamp(fraction, 0, 1)
-		if os.clock() - job._slice > job._budget then
+	-- `wait` (while the worker threads compute): gives the rest of this frame's time back at once instead of spinning until the budget is used up (the threads do the work)
+	const function tick(fraction: number, wait: boolean?)
+		job.progress = math.max(job.progress, math.clamp(fraction, 0, 1)) -- (never backwards: the phases count their own way, e.g. the smoothing after the last gather pass)
+		if os.clock() - job._slice > job._budget or (wait == true and job._budget < math.huge) then
 			coroutine.yield()
 			job._slice = os.clock()
 		end
@@ -656,9 +599,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 	-- "Map": the sun's shadows come from the baked shadow map, so there has to be one (made at the end of this bake unless shadows = false)
 	const mapShadows = cfg.sunShadows == "Map" and (o.shadows ~= false or Shadows.isBaked(sc))
 	if cfg.sunShadows == "Map" and not mapShadows then
-		warn(
-			'vkui lightmap: sunShadows = "Map" needs the shadow map but shadows = false and there is none yet: the shadows of the sun are baked into the lightmap instead'
-		)
+		warn("vkui lightmap: sunShadows = \"Map\" needs the shadow map but shadows = false and there is none yet: the shadows of the sun are baked into the lightmap instead")
 	end
 	if mapShadows then
 		cfg.shadowSmooth = 0
@@ -685,16 +626,9 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			if count > 0 and obj.castShadow then
 				const alpha = obj:getAlpha()
 				table.insert(items, {
-					source = source,
-					obj = obj,
-					first = totalTris,
-					count = count,
+					source = source, obj = obj, first = totalTris, count = count,
 					partake = obj.lightmap and m.skeleton == nil and alpha >= 0.999,
-					rho = {
-						math.clamp(obj.color[1] or 0.8, 0, 1),
-						math.clamp(obj.color[2] or 0.8, 0, 1),
-						math.clamp(obj.color[3] or 0.8, 0, 1),
-					},
+					rho = { math.clamp(obj.color[1] or 0.8, 0, 1), math.clamp(obj.color[2] or 0.8, 0, 1), math.clamp(obj.color[3] or 0.8, 0, 1) },
 				})
 				totalTris += count
 			end
@@ -719,8 +653,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		const cpu: buffer = m.cpu
 		const mat = obj:getMatrix()
 		const cf, s = obj.cframe, obj.size
-		const r00, r01, r02, r10, r11, r12, r20, r21, r22 =
-			cf.r00, cf.r01, cf.r02, cf.r10, cf.r11, cf.r12, cf.r20, cf.r21, cf.r22
+		const r00, r01, r02, r10, r11, r12, r20, r21, r22 = cf.r00, cf.r01, cf.r02, cf.r10, cf.r11, cf.r12, cf.r20, cf.r21, cf.r22
 		for t = 0, item.count - 1 do
 			ownerOf[item.first + t + 1] = index
 			for k = 0, 2 do
@@ -740,12 +673,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				hiy = math.max(hiy, wy)
 				hiz = math.max(hiz, wz)
 				-- the normal: the inverse transpose of scale * rotation (cframe rows r.. times 1 / size)
-				const mx, my, mz =
-					buffer.readf32(cpu, src + 12) / s.x,
-					buffer.readf32(cpu, src + 16) / s.y,
-					buffer.readf32(cpu, src + 20) / s.z
-				const gx, gy, gz =
-					r00 * mx + r01 * my + r02 * mz, r10 * mx + r11 * my + r12 * mz, r20 * mx + r21 * my + r22 * mz
+				const mx, my, mz = buffer.readf32(cpu, src + 12) / s.x, buffer.readf32(cpu, src + 16) / s.y, buffer.readf32(cpu, src + 20) / s.z
+				const gx, gy, gz = r00 * mx + r01 * my + r02 * mz, r10 * mx + r11 * my + r12 * mz, r20 * mx + r21 * my + r22 * mz
 				const gl = math.sqrt(gx * gx + gy * gy + gz * gz)
 				buffer.writef32(wbuf, dst + 12, if gl > 1e-12 then gx / gl else 0)
 				buffer.writef32(wbuf, dst + 16, if gl > 1e-12 then gy / gl else 0)
@@ -799,8 +728,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		density *= 0.85 -- too big for the atlas: fewer luxels per unit
 	end
 	if not fitted then
-		return false,
-			`the charts do not fit in a {maxSize}x{maxSize} atlas even at {string.format("%.3f", density)} luxels per unit`
+		return false, `the charts do not fit in a {maxSize}x{maxSize} atlas even at {string.format("%.3f", density)} luxels per unit`
 	end
 	-- 4. the atlas positions go into the world buffer (the rays read them at a hit) and into the uv buffers of the models
 	const chartOf: { [number]: number } = {} -- global triangle -> its chart (only for the smoothing, which must not blur across charts)
@@ -835,8 +763,11 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		end
 	end
 
-	-- 5. the luxels: every texel whose centre lies in a triangle of the atlas remembers that triangle
+	-- 5. the luxels: every texel whose centre lies in a triangle of the atlas remembers that triangle. Then the texels that a triangle only touches (their centre is outside it) and are
+	--    still empty remember it too, and a triangle that got no texel at all (a ledge, a frame, a sliver thinner than a luxel) takes the one under its middle: without this such a face had
+	--    no light of its own and showed whatever the dilation brought from a neighbour (dark or bright lines along thin edges, different at every angle)
 	const triAt = buffer.create(size * size * 4)
+	const hasTexel = buffer.create(math.max(totalTris, 1))
 	for index, item in items do
 		if not item.partake then
 			continue
@@ -846,8 +777,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			const o3 = g * 3 * VERTEX
 			const u0, v0 = buffer.readf32(wbuf, o3 + 24) * size, buffer.readf32(wbuf, o3 + 28) * size
 			const u1, v1 = buffer.readf32(wbuf, o3 + VERTEX + 24) * size, buffer.readf32(wbuf, o3 + VERTEX + 28) * size
-			const u2, v2 =
-				buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
+			const u2, v2 = buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
 			if u0 < 0 then
 				continue -- (a triangle that was not charted: degenerate)
 			end
@@ -855,10 +785,8 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			if math.abs(det) < 1e-9 then
 				continue
 			end
-			const x0, x1 =
-				math.max(math.floor(math.min(u0, u1, u2)), 0), math.min(math.ceil(math.max(u0, u1, u2)), size - 1)
-			const y0, y1 =
-				math.max(math.floor(math.min(v0, v1, v2)), 0), math.min(math.ceil(math.max(v0, v1, v2)), size - 1)
+			const x0, x1 = math.max(math.floor(math.min(u0, u1, u2)), 0), math.min(math.ceil(math.max(u0, u1, u2)), size - 1)
+			const y0, y1 = math.max(math.floor(math.min(v0, v1, v2)), 0), math.min(math.ceil(math.max(v0, v1, v2)), size - 1)
 			for y = y0, y1 do
 				for x = x0, x1 do
 					const px, py = x + 0.5, y + 0.5
@@ -866,15 +794,57 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 					const l1 = ((v2 - v0) * (px - u2) + (u0 - u2) * (py - v2)) / det
 					if l0 >= 0 and l1 >= 0 and l0 + l1 <= 1 then
 						buffer.writeu32(triAt, (y * size + x) * 4, g + 1)
+						buffer.writeu8(hasTexel, g, 1)
 					end
 				end
 			end
 		end
 		tick(0.05 + 0.05 * index / #items)
 	end
+	for index, item in items do
+		if not item.partake then
+			continue
+		end
+		for t = 0, item.count - 1 do
+			const g = item.first + t
+			const o3 = g * 3 * VERTEX
+			const u0, v0 = buffer.readf32(wbuf, o3 + 24) * size, buffer.readf32(wbuf, o3 + 28) * size
+			const u1, v1 = buffer.readf32(wbuf, o3 + VERTEX + 24) * size, buffer.readf32(wbuf, o3 + VERTEX + 28) * size
+			const u2, v2 = buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
+			if u0 < 0 then
+				continue
+			end
+			const det = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2)
+			if math.abs(det) < 1e-9 then
+				continue
+			end
+			const x0, x1 = math.max(math.floor(math.min(u0, u1, u2)), 0), math.min(math.ceil(math.max(u0, u1, u2)), size - 1)
+			const y0, y1 = math.max(math.floor(math.min(v0, v1, v2)), 0), math.min(math.ceil(math.max(v0, v1, v2)), size - 1)
+			local claimed = buffer.readu8(hasTexel, g) ~= 0
+			for y = y0, y1 do
+				for x = x0, x1 do
+					if buffer.readu32(triAt, (y * size + x) * 4) == 0 then
+						const cx, cy = x + 0.5, y + 0.5
+						const nx, ny = Kernel.nearestInTriangle(cx, cy, u0, v0, u1, v1, u2, v2)
+						if math.abs(nx - cx) <= 0.5 and math.abs(ny - cy) <= 0.5 then
+							buffer.writeu32(triAt, (y * size + x) * 4, g + 1)
+							claimed = true
+						end
+					end
+				end
+			end
+			if not claimed then
+				const mx, my = math.clamp(math.floor((u0 + u1 + u2) / 3), 0, size - 1), math.clamp(math.floor((v0 + v1 + v2) / 3), 0, size - 1)
+				if buffer.readu32(triAt, (my * size + mx) * 4) == 0 then
+					buffer.writeu32(triAt, (my * size + mx) * 4, g + 1)
+				end
+			end
+		end
+		tick(0.1 + 0.02 * index / #items)
+	end
 
 	-- 6. the BVH over every static triangle
-	const bvh = Raycast.build(wbuf, 0, totalTris)
+	const bvh = Bvh.build(wbuf, 0, totalTris)
 	tick(0.12)
 
 	-- sky: the skybox (any direction) or one ambient colour; the same factor as the lighting of the frame uses (night, ambient intensity)
@@ -902,247 +872,199 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 	const sunOpen = buffer.create(sizeSq * 4) -- the sun's cosine term of every luxel WITHOUT shadows (sunShadows = "Map")
 	local current = buffer.create(sizeSq * 12)
 	local previous = buffer.create(sizeSq * 12)
+	const inv32 = 1 / 4294967296
 
-	-- the surface at a luxel, or at a sub-sample of it (ox, oy luxels from its centre): position, smooth normal, and the normal of the triangle (facing the same way) for the ray start
-	const function luxel(x: number, y: number, g: number, ox: number, oy: number): (vector, vector, vector)
-		const o3 = (g - 1) * 3 * VERTEX
-		const u0, v0 = buffer.readf32(wbuf, o3 + 24) * size, buffer.readf32(wbuf, o3 + 28) * size
-		const u1, v1 = buffer.readf32(wbuf, o3 + VERTEX + 24) * size, buffer.readf32(wbuf, o3 + VERTEX + 28) * size
-		const u2, v2 =
-			buffer.readf32(wbuf, o3 + 2 * VERTEX + 24) * size, buffer.readf32(wbuf, o3 + 2 * VERTEX + 28) * size
-		const det = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2)
-		local px, py = x + 0.5 + ox, y + 0.5 + oy
-		local l0 = ((v1 - v2) * (px - u2) + (u2 - u1) * (py - v2)) / det
-		local l1 = ((v2 - v0) * (px - u2) + (u0 - u2) * (py - v2)) / det
-		local l2 = 1 - l0 - l1
-		if l0 < 0 or l1 < 0 or l2 < 0 then
-			-- the sub-sample is outside the triangle (on the plane past its edge): use the centre of the luxel instead
-			px, py = x + 0.5, y + 0.5
-			l0 = ((v1 - v2) * (px - u2) + (u2 - u1) * (py - v2)) / det
-			l1 = ((v2 - v0) * (px - u2) + (u0 - u2) * (py - v2)) / det
-			l2 = 1 - l0 - l1
-		end
-		const function point(k: number, off: number): vector
-			const b = o3 + k * VERTEX + off
-			return vector.create(buffer.readf32(wbuf, b), buffer.readf32(wbuf, b + 4), buffer.readf32(wbuf, b + 8))
-		end
-		const p = point(0, 0) * l0 + point(1, 0) * l1 + point(2, 0) * l2
-		const face = vector.cross(point(1, 0) - point(0, 0), point(2, 0) - point(0, 0))
-		local n = point(0, 12) * l0 + point(1, 12) * l1 + point(2, 12) * l2
-		const nl = vector.magnitude(n)
-		const fl = vector.magnitude(face)
-		const fn = if fl > 1e-12 then face / fl else vector.create(0, 1, 0)
-		n = if nl > 1e-6 then n / nl else fn
-		return p, n, if vector.dot(fn, n) < 0 then -fn else fn
+	-- the colour (reflectivity) of every triangle: what the bounces multiply the light with
+	const rhoTri = buffer.create(totalTris * 12)
+	for tri = 1, totalTris do
+		const rho = items[ownerOf[tri]].rho
+		buffer.writef32(rhoTri, (tri - 1) * 12, rho[1])
+		buffer.writef32(rhoTri, (tri - 1) * 12 + 4, rho[2])
+		buffer.writef32(rhoTri, (tri - 1) * 12 + 8, rho[3])
 	end
 
-	-- the luxel (index into the atlas) under a ray hit: the triangle number `tri` (1-based, in the world buffer) and the barycentric hu, hv of the hit; -1 when that triangle has no lightmap
-	const neighbours = { 1, -1, size, -size, size + 1, size - 1, -size + 1, -size - 1 }
-	const function hitLuxel(tri: number, hu: number, hv: number): number
-		const o3 = (tri - 1) * 3 * VERTEX
-		const au = buffer.readf32(wbuf, o3 + 24)
-		if au < 0 then
-			return -1
-		end
-		const w0 = 1 - hu - hv
-		const hx = math.clamp(
-			math.floor(
-				(
-					w0 * au
-					+ hu * buffer.readf32(wbuf, o3 + VERTEX + 24)
-					+ hv * buffer.readf32(wbuf, o3 + 2 * VERTEX + 24)
-				) * size
-			),
-			0,
-			size - 1
-		)
-		const hy = math.clamp(
-			math.floor(
-				(
-					w0 * buffer.readf32(wbuf, o3 + 28)
-					+ hu * buffer.readf32(wbuf, o3 + VERTEX + 28)
-					+ hv * buffer.readf32(wbuf, o3 + 2 * VERTEX + 28)
-				) * size
-			),
-			0,
-			size - 1
-		)
-		local at = hy * size + hx
-		if buffer.readu32(triAt, at * 4) == 0 then
-			-- the centre of that texel is not on a surface: take a covered neighbour
-			for _, off in neighbours do
-				const nb = at + off
-				if nb >= 0 and nb < sizeSq and buffer.readu32(triAt, nb * 4) ~= 0 then
-					at = nb
-					break
-				end
+	-- the kernel (scene/bakekernel.luau) does the rays: here on this thread, in the worker threads on shared copies of the same data
+	const skyFaces: { [string]: buffer }? = if useSkybox then (skybox :: Skybox.Skybox).faces else nil
+	const perSub = math.max(1, math.ceil(sunSamples / #subs))
+	const subValues: { number } = {}
+	for i = 1, 5 do
+		const sub = subs[i]
+		subValues[i * 2 - 1] = if sub ~= nil then sub[1] else 0
+		subValues[i * 2] = if sub ~= nil then sub[2] else 0
+	end
+	const kernelParams: Kernel.Params = {
+		size = size, bias = bias, maxDistance = maxDistance, triCount = totalTris, bvhBytes = 0,
+		hasSun = if hasSun then 1 else 0,
+		sunDx = sunDir.x, sunDy = sunDir.y, sunDz = sunDir.z, sunTx = sunT.x, sunTy = sunT.y, sunTz = sunT.z, sunBx = sunB2.x, sunBy = sunB2.y, sunBz = sunB2.z,
+		sunRadius = sunRadius, sunR = sunR, sunG = sunG, sunB = sunB,
+		perSub = perSub, subCount = #subs,
+		sub1x = subValues[1], sub1y = subValues[2], sub2x = subValues[3], sub2y = subValues[4], sub3x = subValues[5], sub3y = subValues[6], sub4x = subValues[7], sub4y = subValues[8],
+		sub5x = subValues[9], sub5y = subValues[10],
+		rayCount = rayCount, useSkybox = if useSkybox then 1 else 0,
+		skySize = if useSkybox then (skybox :: Skybox.Skybox).size else 0, skyRotation = if useSkybox then (skybox :: Skybox.Skybox).rotation else 0,
+		skyOrient = if useSkybox then (skybox :: Skybox.Skybox):orientation() else 0,
+		skyIntensity = if useSkybox then (skybox :: Skybox.Skybox).intensity else 0, skyScale = skyScale,
+		uniformR = uniformR, uniformG = uniformG, uniformB = uniformB, fallbackR = fallbackR, fallbackG = fallbackG, fallbackB = fallbackB,
+	}
+	const kernel = Kernel.new({ params = kernelParams, wbuf = wbuf, triAt = triAt, rhoTri = rhoTri, bvh = bvh, faces = skyFaces })
+	const luxel = kernel.luxel
+
+	-- 6b. a check of the models (checkGeometry = false skips it): faces of two different models that lie in the SAME place and face the same way (two floors left in a level, a decal
+	--     that is not offset) z-fight when drawn, and the bake lights them differently (one of them may even be inside the other), which shows as dark or bright patches that change
+	--     with the viewing angle. Looks at a sample of the luxels (at most about 150000 rays): a ray that starts a little above a luxel and goes down hits its own triangle, or the other.
+	if o.checkGeometry ~= false then
+		local covered = 0
+		for idx = 0, sizeSq - 1 do
+			if buffer.readu32(triAt, idx * 4) ~= 0 then
+				covered += 1
 			end
 		end
-		return at
+		const stride = math.max(1, math.ceil(math.sqrt(covered / 150000)))
+		const eps = math.max(bias * 2, 1e-4)
+		const overlaps: { [number]: number } = {}
+		const pairKeys: { number } = {}
+		for y = 0, size - 1, stride do
+			for x = 0, size - 1, stride do
+				const g = buffer.readu32(triAt, (y * size + x) * 4)
+				if g == 0 then
+					continue
+				end
+				const p, _, fn = luxel(x, y, g, 0, 0)
+				const t, tri, hu, hv = Bvh.intersect(bvh, wbuf, p.x + fn.x * eps, p.y + fn.y * eps, p.z + fn.z * eps, -fn.x, -fn.y, -fn.z, eps * 1.5, true, false, false)
+				if t ~= nil and tri ~= nil and hu ~= nil and hv ~= nil and tri ~= g and math.abs(t - eps) <= eps * 0.5 then
+					const mine, other = ownerOf[g], ownerOf[tri]
+					if mine ~= other and hu > 0.02 and hv > 0.02 and 1 - hu - hv > 0.02 then
+						const o3 = (tri - 1) * 3 * VERTEX
+						const ax, ay, az = buffer.readf32(wbuf, o3), buffer.readf32(wbuf, o3 + 4), buffer.readf32(wbuf, o3 + 8)
+						const e1 = vector.create(buffer.readf32(wbuf, o3 + VERTEX) - ax, buffer.readf32(wbuf, o3 + VERTEX + 4) - ay, buffer.readf32(wbuf, o3 + VERTEX + 8) - az)
+						const e2 = vector.create(buffer.readf32(wbuf, o3 + 2 * VERTEX) - ax, buffer.readf32(wbuf, o3 + 2 * VERTEX + 4) - ay, buffer.readf32(wbuf, o3 + 2 * VERTEX + 8) - az)
+						const nrm = vector.cross(e1, e2)
+						const nl = vector.magnitude(nrm)
+						if nl > 1e-12 and vector.dot(nrm / nl, fn) > 0.99 then
+							const key = math.min(mine, other) * 1000003 + math.max(mine, other)
+							if overlaps[key] == nil then
+								overlaps[key] = 0
+								table.insert(pairKeys, key)
+							end
+							overlaps[key] += 1
+						end
+					end
+				end
+			end
+			if y % 16 == 0 then
+				tick(0.12 + 0.01 * y / size)
+			end
+		end
+		table.sort(pairKeys, function(a: number, b: number): boolean
+			return overlaps[a] > overlaps[b]
+		end)
+		const function nameOf(index: number): string
+			const obj = items[index].obj
+			return if obj.name ~= nil and obj.name ~= "" then `"{obj.name}"` else `#{index}`
+		end
+		for i, key in pairKeys do
+			if i > 8 then
+				warn(`vkui lightmap: ... and {#pairKeys - 8} more pairs of models with faces in the same place`)
+				break
+			end
+			const count = overlaps[key] * stride * stride
+			warn(`vkui lightmap: the models {nameOf(key // 1000003)} and {nameOf(key % 1000003)} have faces in the same place, facing the same way (about {count} luxels): they z-fight and are lit differently, `
+				.. "which shows as dark or bright patches that change with the viewing angle. Remove one of them, move one a little, or set lightmap = false on it (checkGeometry = false turns this check off)")
+		end
 	end
+
+	-- the worker threads (zune.thread, with the big data in zune.mem.shared): used for the luxel passes, the transfers of the patches and the final gather, always with the same
+	-- result as one thread. If they are not there, or something goes wrong, the bake does the work itself.
+	local pool: Pool.Pool? = nil
+	local threadNote = ""
+	const function closePool()
+		if pool ~= nil then
+			pool:destroy()
+			pool = nil
+		end
+	end
+	job._cleanup = function()
+		closePool()
+	end
+	if cfg.threads == nil or cfg.threads > 0 then
+		const made, why = Pool.create(cfg.threads, cfg.cpuLimit)
+		if made ~= nil then
+			const published, err = pcall(function()
+				const bvhBytes = Bvh.serialize(bvh)
+				kernelParams.bvhBytes = buffer.len(bvhBytes)
+				made:put("params", Kernel.encode(kernelParams), Kernel.PARAM_BYTES)
+				made:put("wbuf", wbuf, buffer.len(wbuf))
+				made:put("bvh", bvhBytes, buffer.len(bvhBytes))
+				made:put("tri", triAt, buffer.len(triAt))
+				made:put("rho", rhoTri, buffer.len(rhoTri))
+				if skyFaces ~= nil then
+					const small = (skybox :: Skybox.Skybox).size
+					made:put("sky", SkySample.pack(skyFaces, small), 6 * small * small * 12)
+				end
+			end)
+			if published and made:launch() > 0 then
+				pool = made
+				threadNote = `; {made.workers} worker threads`
+			elseif published then
+				made:destroy()
+				warn("vkui lightmap: no worker thread could be started; baking on one thread")
+			else
+				made:destroy()
+				warn(`vkui lightmap: the worker threads could not get the data ({tostring(err)}); baking on one thread`)
+			end
+		else
+			warn(`vkui lightmap: baking on one thread ({tostring(why)})`)
+		end
+	end
+	tick(0.12)
 
 	-- 7. luxel passes. Pass 0 = the sun (sub-samples, soft) + the sky (rays that leave the scene) = the direct light. With indirect = "Gather" every further pass adds the light of the
 	--    previous pass at the places the rays hit (bounces); with the patch methods there is only pass 0 and the patches take over below.
 	const gather = cfg.indirect == "Gather"
 	const passes = if gather then bounces + 1 else 1
 	const passSpan = if gather then 0.86 else 0.28
-	const inv32 = 1 / 4294967296
-	const perSub = math.max(1, math.ceil(sunSamples / #subs))
-	local counted = 0
 	for pass = 0, passes - 1 do
 		const bounced = pass > 0
-		for y = 0, size - 1 do
-			for x = 0, size - 1 do
-				const idx = y * size + x
-				const g = buffer.readu32(triAt, idx * 4)
-				if g == 0 then
-					continue
+		-- (rowFraction = how many rows of the atlas are done)
+		const function report(rowFraction: number)
+			tick(0.12 + passSpan * (pass + rowFraction / size) / passes)
+		end
+		local threaded = false
+		if pool ~= nil then
+			const active: Pool.Pool = pool
+			const rowsPer = math.max(1, math.ceil(size / (active.workers * 8)))
+			const chunks = math.ceil(size / rowsPer)
+			const ok, err = pcall(function()
+				active:put("direct", direct, sizeSq * 12)
+				active:put("open", sunOpen, sizeSq * 4)
+				active:put("cur", current, sizeSq * 12)
+				if bounced then
+					active:put("prev", previous, sizeSq * 12)
 				end
-				const p, n, fn = luxel(x, y, g, 0, 0)
-				const start = p + fn * bias
-				local s = ((idx % 4194304) * 747796405 + (idx // 4194304) * 2891336453 + pass * 12345 + 2891336453)
-					% 4294967296
-				if s == 0 then
-					s = 1
+				const failed = active:run("pass", chunks, rowsPer, pass, 0, function(done: number)
+					tick(0.12 + passSpan * (pass + done / chunks) / passes, true)
+				end)
+				active:get("cur", current, sizeSq * 12)
+				if not bounced then
+					active:get("direct", direct, sizeSq * 12)
+					active:get("open", sunOpen, sizeSq * 4)
 				end
-				s = xorshift(s)
-				if pass == 0 then
-					-- the sun: shadow rays through its disc, from every sub-sample of the luxel
-					local dr, dg, db = 0.0, 0.0, 0.0
-					local open = 0.0
-					if hasSun then
-						local acc, acc0 = 0.0, 0.0
-						for _, sub in subs do
-							local sp, sn, sf = p, n, fn
-							if sub[1] ~= 0 or sub[2] ~= 0 then
-								sp, sn, sf = luxel(x, y, g, sub[1], sub[2])
-							end
-							const ndl = vector.dot(sn, sunDir)
-							acc0 += math.max(ndl, 0)
-							if ndl > 0 then
-								const origin = sp + sf * bias
-								local lit = 0
-								-- the samples of the sun's disc: a spiral (golden angle, equal areas) with a random turn per luxel, much less grain than independent random points
-								s = xorshift(s)
-								const turn = s * inv32 * 6.283185307
-								for i = 0, perSub - 1 do
-									s = xorshift(s)
-									const a = turn + i * 2.399963
-									const r = math.sqrt((i + s * inv32) / perSub) * sunRadius
-									const d =
-										vector.normalize(sunDir + sunT * (math.cos(a) * r) + sunB2 * (math.sin(a) * r))
-									const hit = Raycast.intersect(
-										bvh,
-										wbuf,
-										origin.x,
-										origin.y,
-										origin.z,
-										d.x,
-										d.y,
-										d.z,
-										maxDistance,
-										true,
-										false,
-										true
-									)
-									if hit == nil then
-										lit += 1
-									end
-								end
-								acc += ndl * lit / perSub
-							end
-						end
-						const k = acc / #subs
-						dr, dg, db = sunR * k, sunG * k, sunB * k
-						open = acc0 / #subs
-					end
-					buffer.writef32(sunOpen, idx * 4, open)
-					buffer.writef32(direct, idx * 12, dr)
-					buffer.writef32(direct, idx * 12 + 4, dg)
-					buffer.writef32(direct, idx * 12 + 8, db)
+				-- the rows of workers that failed
+				for _, c in failed do
+					const y0 = c * rowsPer
+					kernel.pass(pass, y0, math.min(size, y0 + rowsPer), 0, direct, sunOpen, current, previous, report)
 				end
-				-- the sky and the bounces: cosine-weighted rays (stratified over the hemisphere)
-				const t, b = frame(n)
-				const side = math.max(math.floor(math.sqrt(rayCount) + 0.5), 1)
-				const total = side * side
-				local ar, ag, ab = 0.0, 0.0, 0.0
-				for i = 0, total - 1 do
-					s = xorshift(s)
-					const r1 = ((i % side) + s * inv32) / side
-					s = xorshift(s)
-					const r2 = ((i // side) + s * inv32) / side
-					const phi = 6.283185307 * r1
-					const rr = math.sqrt(r2)
-					const d = t * (math.cos(phi) * rr) + b * (math.sin(phi) * rr) + n * math.sqrt(1 - r2)
-					local hitT: number? = nil
-					local tri: number? = nil
-					local hu: number? = nil
-					local hv: number? = nil
-					if bounced then
-						hitT, tri, hu, hv = Raycast.intersect(
-							bvh,
-							wbuf,
-							start.x,
-							start.y,
-							start.z,
-							d.x,
-							d.y,
-							d.z,
-							maxDistance,
-							true,
-							false,
-							false
-						)
-					else
-						hitT, tri = Raycast.intersect(
-							bvh,
-							wbuf,
-							start.x,
-							start.y,
-							start.z,
-							d.x,
-							d.y,
-							d.z,
-							maxDistance,
-							true,
-							false,
-							true
-						)
-					end
-					if hitT == nil then
-						if useSkybox then
-							const sr, sg, sb = (skybox :: Skybox.Skybox):sample(d)
-							ar += sr * skyScale
-							ag += sg * skyScale
-							ab += sb * skyScale
-						else
-							ar += uniformR
-							ag += uniformG
-							ab += uniformB
-						end
-					elseif bounced and tri ~= nil and hu ~= nil and hv ~= nil then
-						const owner = items[ownerOf[tri]]
-						const at = hitLuxel(tri, hu, hv)
-						if at < 0 then
-							ar += owner.rho[1] * fallbackR
-							ag += owner.rho[2] * fallbackG
-							ab += owner.rho[3] * fallbackB
-						else
-							ar += owner.rho[1] * buffer.readf32(previous, at * 12)
-							ag += owner.rho[2] * buffer.readf32(previous, at * 12 + 4)
-							ab += owner.rho[3] * buffer.readf32(previous, at * 12 + 8)
-						end
-					end
-					-- (anyHit rays of pass 0: a hit = no sky and no bounce, nothing to add)
-				end
-				buffer.writef32(current, idx * 12, buffer.readf32(direct, idx * 12) + ar / total)
-				buffer.writef32(current, idx * 12 + 4, buffer.readf32(direct, idx * 12 + 4) + ag / total)
-				buffer.writef32(current, idx * 12 + 8, buffer.readf32(direct, idx * 12 + 8) + ab / total)
-				counted += 1
-				if counted % 64 == 0 then
-					tick(0.12 + passSpan * (pass + (y * size + x) / sizeSq) / passes)
-				end
+			end)
+			if ok then
+				threaded = true
+			else
+				warn(`vkui lightmap: the worker threads failed ({tostring(err)}); baking on one thread`)
+				closePool()
+				threadNote = "; the worker threads failed"
 			end
+		end
+		if not threaded then
+			kernel.pass(pass, 0, size, 0, direct, sunOpen, current, previous, report)
 		end
 		const swap = previous
 		previous = current
@@ -1266,82 +1188,77 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		end
 
 		-- c. the transfers: every pair of patches that face each other, with a form factor each way (reciprocal) and one ray for the visibility. Stored as records
-		--    (i, j, F(i from j), F(j from i)) of 16 bytes.
-		local coo = buffer.create(16 * 65536)
-		local cooCap = 65536
-		local pairCount = 0
-		const rowSum: { number } = table.create(P, 0)
-		const bias2 = bias * 2
-		const pi = math.pi
-		for i = 1, P - 1 do
-			const ix, iy, iz = pX[i], pY[i], pZ[i]
-			const inx, iny, inz = nX[i], nY[i], nZ[i]
-			const ai = area[i]
-			const sx0, sy0, sz0 = ix + inx * bias2, iy + iny * bias2, iz + inz * bias2
-			for j = i + 1, P do
-				const dx, dy, dz = pX[j] - ix, pY[j] - iy, pZ[j] - iz
-				const r2 = dx * dx + dy * dy + dz * dz
-				if r2 > 1e-10 then
-					const inv = 1 / math.sqrt(r2)
-					const ci = (inx * dx + iny * dy + inz * dz) * inv
-					if ci > 1e-3 then
-						const cj = -(nX[j] * dx + nY[j] * dy + nZ[j] * dz) * inv
-						if cj > 1e-3 then
-							const cc = ci * cj
-							const aj = area[j]
-							const fij = cc * aj / (pi * r2 + aj) -- the share of i's hemisphere that j fills
-							const fji = cc * ai / (pi * r2 + ai)
-							if fij + fji > 1e-6 then
-								const tx, ty, tz =
-									pX[j] + nX[j] * bias2 - sx0,
-									pY[j] + nY[j] * bias2 - sy0,
-									pZ[j] + nZ[j] * bias2 - sz0
-								const dist = math.sqrt(tx * tx + ty * ty + tz * tz)
-								if
-									dist > 1e-6
-									and Raycast.intersect(
-											bvh,
-											wbuf,
-											sx0,
-											sy0,
-											sz0,
-											tx / dist,
-											ty / dist,
-											tz / dist,
-											dist,
-											true,
-											false,
-											true
-										)
-										== nil
-								then
-									if pairCount >= cooCap then
-										const bigger = buffer.create(cooCap * 2 * 16)
-										buffer.copy(bigger, 0, coo, 0, pairCount * 16)
-										coo = bigger
-										cooCap *= 2
-									end
-									const rec = pairCount * 16
-									buffer.writeu32(coo, rec, i)
-									buffer.writeu32(coo, rec + 4, j)
-									buffer.writef32(coo, rec + 8, fij)
-									buffer.writef32(coo, rec + 12, fji)
-									pairCount += 1
-									rowSum[i] += fij
-									rowSum[j] += fji
-								end
-							end
+		--    (i, j, F(i from j), F(j from i)) of 16 bytes. The rows of patches are cut into chunks for the worker threads (the kernel does the rays).
+		const patchBuf = buffer.create(P * 56) -- x, y, z, normal x, y, z, area as f64
+		for i = 1, P do
+			const o = (i - 1) * 56
+			buffer.writef64(patchBuf, o, pX[i])
+			buffer.writef64(patchBuf, o + 8, pY[i])
+			buffer.writef64(patchBuf, o + 16, pZ[i])
+			buffer.writef64(patchBuf, o + 24, nX[i])
+			buffer.writef64(patchBuf, o + 32, nY[i])
+			buffer.writef64(patchBuf, o + 40, nZ[i])
+			buffer.writef64(patchBuf, o + 48, area[i])
+		end
+		local sink = Kernel.newSink(P)
+		local transfersDone = false
+		if pool ~= nil and P >= 64 then
+			const active: Pool.Pool = pool
+			const requested = active.workers * 8
+			const firsts, lasts = Kernel.splitTransfers(P, requested)
+			const ok, err = pcall(function()
+				active:put("patches", patchBuf, P * 56)
+				const failed, answers = active:run("transfers", #firsts, P, requested, 0, function(done: number)
+					tick(0.45 + 0.35 * done / #firsts, true)
+				end)
+				for _, answer in answers do
+					const need = sink.pairs + answer.pairs
+					if need > sink.cap then
+						local cap = sink.cap
+						while cap < need do
+							cap *= 2
 						end
+						const bigger = buffer.create(cap * 16)
+						buffer.copy(bigger, 0, sink.coo, 0, sink.pairs * 16)
+						sink.coo, sink.cap = bigger, cap
+					end
+					if answer.pairs > 0 then
+						buffer.copy(sink.coo, sink.pairs * 16, answer.records, 0, answer.pairs * 16)
+					end
+					sink.pairs = need
+					const sums = answer.sums
+					for i = 1, P do
+						sink.rowSum[i] += buffer.readf64(sums, (i - 1) * 8)
 					end
 				end
-			end
-			if i % 4 == 0 then
-				const done = 1 - (1 - i / P) * (1 - i / P) -- (the rows get shorter)
-				tick(0.45 + 0.35 * done)
+				-- the rows of workers that failed
+				for _, c in failed do
+					kernel.transfers(firsts[c + 1], lasts[c + 1], P, patchBuf, sink, function(i: number)
+						tick(0.45 + 0.35 * i / P)
+					end)
+				end
+			end)
+			if ok then
+				transfersDone = true
+			else
+				warn(`vkui lightmap: the worker threads failed ({tostring(err)}); baking on one thread`)
+				closePool()
+				threadNote = "; the worker threads failed"
+				sink = Kernel.newSink(P)
 			end
 		end
+		if not transfersDone then
+			kernel.transfers(1, P - 1, P, patchBuf, sink, function(i: number)
+				const done = 1 - (1 - i / P) * (1 - i / P) -- (the rows get shorter)
+				tick(0.45 + 0.35 * done)
+			end)
+		end
+		const coo = sink.coo
+		const pairCount = sink.pairs
+		const rowSum = sink.rowSum
 
 		-- d. the bounces: light(k+1) = direct + the light the other patches send (their light times their colour); every pass is one more bounce
+		const bounceScale = cfg.bounceScale
 		const keep: { number } = table.create(P, 1) -- a patch cannot receive more than all the light it sees
 		for i = 1, P do
 			if rowSum[i] > 1 then
@@ -1349,38 +1266,93 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			end
 		end
 		local curR, curG, curB = table.clone(dR), table.clone(dG), table.clone(dB)
-		local newR: { number } = table.create(P, 0)
-		local newG: { number } = table.create(P, 0)
-		local newB: { number } = table.create(P, 0)
 		local iterations = 0
-		for b = 1, bounces do
-			for i = 1, P do
-				newR[i], newG[i], newB[i] = dR[i], dG[i], dB[i]
-			end
+		if P <= DENSE_PATCHES and mathLib ~= nil and mem ~= nil then
+			-- Dense: the transfers as a P x P matrix of f32 (A[i][j] = what patch i gets of the light that leaves patch j, per unit of it), so that one bounce is a few native dot products per
+			-- patch (zune.math.dotF32) instead of two updates per pair in Luau. Up to DENSE_PATCHES patches (the matrix is P * P * 4 bytes); more patches use the loop over the pairs below.
+			const rowBytes = P * 4
+			const matrix = buffer.create(P * rowBytes)
 			for k = 0, pairCount - 1 do
 				const rec = k * 16
 				const i, j = buffer.readu32(coo, rec), buffer.readu32(coo, rec + 4)
-				const fij, fji = buffer.readf32(coo, rec + 8) * keep[i], buffer.readf32(coo, rec + 12) * keep[j]
-				newR[i] += fij * rhoR[j] * curR[j]
-				newG[i] += fij * rhoG[j] * curG[j]
-				newB[i] += fij * rhoB[j] * curB[j]
-				newR[j] += fji * rhoR[i] * curR[i]
-				newG[j] += fji * rhoG[i] * curG[i]
-				newB[j] += fji * rhoB[i] * curB[i]
-				if k % 16384 == 0 then
-					tick(0.8 + 0.05 * (b - 1 + k / math.max(pairCount, 1)) / bounces)
+				const at1, at2 = (i - 1) * rowBytes + (j - 1) * 4, (j - 1) * rowBytes + (i - 1) * 4
+				buffer.writef32(matrix, at1, buffer.readf32(matrix, at1) + buffer.readf32(coo, rec + 8) * keep[i])
+				buffer.writef32(matrix, at2, buffer.readf32(matrix, at2) + buffer.readf32(coo, rec + 12) * keep[j])
+				if k % 65536 == 0 then
+					tick(0.8 + 0.01 * k / math.max(pairCount, 1))
 				end
 			end
-			local change = 0.0
-			for i = 1, P do
-				change += math.abs(newR[i] - curR[i]) + math.abs(newG[i] - curG[i]) + math.abs(newB[i] - curB[i])
+			const function vector3(a: { number }): buffer
+				const out = buffer.create(rowBytes)
+				for i = 1, P do
+					buffer.writef32(out, (i - 1) * 4, a[i])
+				end
+				return out
 			end
-			curR, newR = newR, curR
-			curG, newG = newG, curG
-			curB, newB = newB, curB
-			iterations = b
-			if cfg.threshold > 0 and change <= cfg.threshold * math.max(totalDirect, 1e-9) then
-				break -- the light has settled
+			const rhoVec = { vector3(rhoR), vector3(rhoG), vector3(rhoB) }
+			const direct3 = { vector3(dR), vector3(dG), vector3(dB) }
+			local cur3 = { vector3(dR), vector3(dG), vector3(dB) }
+			local new3 = { buffer.create(rowBytes), buffer.create(rowBytes), buffer.create(rowBytes) }
+			const emitted = buffer.create(rowBytes) -- (colour * light of every patch, what it sends on)
+			for b = 1, bounces do
+				for c = 1, 3 do
+					mem.copy(emitted, 0, rhoVec[c], 0, rowBytes)
+					mathLib.mulF32(emitted, 0, cur3[c], 0, P)
+					const dst, base = new3[c], direct3[c]
+					for i = 0, P - 1 do
+						buffer.writef32(dst, i * 4, buffer.readf32(base, i * 4) + mathLib.dotF32(matrix, i * rowBytes, emitted, 0, P))
+					end
+				end
+				local change = 0.0
+				for c = 1, 3 do
+					const a, bb = new3[c], cur3[c]
+					for i = 0, P - 1 do
+						change += math.abs(buffer.readf32(a, i * 4) - buffer.readf32(bb, i * 4))
+					end
+				end
+				cur3, new3 = new3, cur3
+				iterations = b
+				tick(0.81 + 0.04 * b / bounces)
+				if cfg.threshold > 0 and change <= cfg.threshold * math.max(totalDirect, 1e-9) then
+					break -- the light has settled
+				end
+			end
+			for i = 1, P do
+				curR[i], curG[i], curB[i] = buffer.readf32(cur3[1], (i - 1) * 4), buffer.readf32(cur3[2], (i - 1) * 4), buffer.readf32(cur3[3], (i - 1) * 4)
+			end
+		else
+			local newR: { number } = table.create(P, 0)
+			local newG: { number } = table.create(P, 0)
+			local newB: { number } = table.create(P, 0)
+			for b = 1, bounces do
+				for i = 1, P do
+					newR[i], newG[i], newB[i] = dR[i], dG[i], dB[i]
+				end
+				for k = 0, pairCount - 1 do
+					const rec = k * 16
+					const i, j = buffer.readu32(coo, rec), buffer.readu32(coo, rec + 4)
+					const fij, fji = buffer.readf32(coo, rec + 8) * keep[i], buffer.readf32(coo, rec + 12) * keep[j]
+					newR[i] += fij * rhoR[j] * curR[j]
+					newG[i] += fij * rhoG[j] * curG[j]
+					newB[i] += fij * rhoB[j] * curB[j]
+					newR[j] += fji * rhoR[i] * curR[i]
+					newG[j] += fji * rhoG[i] * curG[i]
+					newB[j] += fji * rhoB[i] * curB[i]
+					if k % 16384 == 0 then
+						tick(0.8 + 0.05 * (b - 1 + k / math.max(pairCount, 1)) / bounces)
+					end
+				end
+				local change = 0.0
+				for i = 1, P do
+					change += math.abs(newR[i] - curR[i]) + math.abs(newG[i] - curG[i]) + math.abs(newB[i] - curB[i])
+				end
+				curR, newR = newR, curR
+				curG, newG = newG, curG
+				curB, newB = newB, curB
+				iterations = b
+				if cfg.threshold > 0 and change <= cfg.threshold * math.max(totalDirect, 1e-9) then
+					break -- the light has settled
+				end
 			end
 		end
 
@@ -1405,8 +1377,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 										if cx >= 0 and cx < gw and cy >= 0 and cy < gh then
 											const id = cells[cy * gw + cx]
 											if id ~= nil then
-												const w = (if dxx == 0 then 1 - tx else tx)
-													* (if dyy == 0 then 1 - ty else ty)
+												const w = (if dxx == 0 then 1 - tx else tx) * (if dyy == 0 then 1 - ty else ty)
 												wsum += w
 												ar += w * (curR[id] - dR[id])
 												ag += w * (curG[id] - dG[id])
@@ -1421,9 +1392,9 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 							elseif own ~= 0 then
 								ar, ag, ab = curR[own] - dR[own], curG[own] - dG[own], curB[own] - dB[own]
 							end
-							buffer.writef32(final, idx * 12, buffer.readf32(final, idx * 12) + ar)
-							buffer.writef32(final, idx * 12 + 4, buffer.readf32(final, idx * 12 + 4) + ag)
-							buffer.writef32(final, idx * 12 + 8, buffer.readf32(final, idx * 12 + 8) + ab)
+							buffer.writef32(final, idx * 12, buffer.readf32(final, idx * 12) + ar * bounceScale)
+							buffer.writef32(final, idx * 12 + 4, buffer.readf32(final, idx * 12 + 4) + ag * bounceScale)
+							buffer.writef32(final, idx * 12 + 8, buffer.readf32(final, idx * 12 + 8) + ab * bounceScale)
 						end
 					end
 					if y % 8 == 0 then
@@ -1433,75 +1404,58 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			end
 		else
 			-- Hybrid: a final gather. Every luxel shoots cosine rays; a ray that hits a surface brings the TOTAL light of the patch it hit (direct + all bounces) times its colour
-			const total = math.max(cfg.finalGather, 1)
-			const side = math.max(math.floor(math.sqrt(total) + 0.5), 1)
-			const rays = side * side
-			local done = 0
-			for y = 0, size - 1 do
-				for x = 0, size - 1 do
-					const idx = y * size + x
-					const g = buffer.readu32(triAt, idx * 4)
-					if g == 0 then
-						continue
-					end
-					const p, n, fn = luxel(x, y, g, 0, 0)
-					const start = p + fn * bias
-					const t, b = frame(n)
-					local s = ((idx % 4194304) * 747796405 + (idx // 4194304) * 2891336453 + 99991) % 4294967296
-					if s == 0 then
-						s = 1
-					end
-					s = xorshift(s)
-					local ar, ag, ab = 0.0, 0.0, 0.0
-					for i = 0, rays - 1 do
-						s = xorshift(s)
-						const r1 = ((i % side) + s * inv32) / side
-						s = xorshift(s)
-						const r2 = ((i // side) + s * inv32) / side
-						const phi = 6.283185307 * r1
-						const rr = math.sqrt(r2)
-						const d = t * (math.cos(phi) * rr) + b * (math.sin(phi) * rr) + n * math.sqrt(1 - r2)
-						const hitT, tri, hu, hv = Raycast.intersect(
-							bvh,
-							wbuf,
-							start.x,
-							start.y,
-							start.z,
-							d.x,
-							d.y,
-							d.z,
-							maxDistance,
-							true,
-							false,
-							false
-						)
-						if hitT ~= nil and tri ~= nil and hu ~= nil and hv ~= nil then
-							const at = hitLuxel(tri, hu, hv)
-							const id = if at >= 0 then buffer.readu32(patchOf, at * 4) else 0
-							if id ~= 0 then
-								ar += rhoR[id] * curR[id]
-								ag += rhoG[id] * curG[id]
-								ab += rhoB[id] * curB[id]
-							else
-								const owner = items[ownerOf[tri]]
-								ar += owner.rho[1] * fallbackR
-								ag += owner.rho[2] * fallbackG
-								ab += owner.rho[3] * fallbackB
-							end
+			const emit = buffer.create(P * 12)
+			for i = 1, P do
+				buffer.writef32(emit, (i - 1) * 12, rhoR[i] * curR[i] * bounceScale)
+				buffer.writef32(emit, (i - 1) * 12 + 4, rhoG[i] * curG[i] * bounceScale)
+				buffer.writef32(emit, (i - 1) * 12 + 8, rhoB[i] * curB[i] * bounceScale)
+			end
+			const rays = math.max(cfg.finalGather, 1)
+			local gathered = false
+			if pool ~= nil then
+				const active: Pool.Pool = pool
+				const rowsPer = math.max(1, math.ceil(size / (active.workers * 8)))
+				const chunks = math.ceil(size / rowsPer)
+				const ok, err = pcall(function()
+					active:put("patchOf", patchOf, sizeSq * 4)
+					active:put("emit", emit, P * 12)
+					active:put("final", final, sizeSq * 12)
+					const failed = active:run("gather", chunks, rowsPer, rays, P, function(done: number)
+						tick(0.85 + 0.12 * done / chunks, true)
+					end)
+					if #failed == 0 then
+						active:get("final", final, sizeSq * 12)
+					else
+						-- the rows of workers that failed: back to the light they had before, and gathered here
+						const merged = buffer.create(sizeSq * 12)
+						active:get("final", merged, sizeSq * 12)
+						for _, c in failed do
+							const y0 = c * rowsPer
+							const y1 = math.min(size, y0 + rowsPer)
+							buffer.copy(merged, y0 * size * 12, final, y0 * size * 12, (y1 - y0) * size * 12)
+							kernel.gather(y0, y1, 0, patchOf, emit, merged, rays, nil)
 						end
+						buffer.copy(final, 0, merged, 0, sizeSq * 12)
 					end
-					buffer.writef32(final, idx * 12, buffer.readf32(final, idx * 12) + ar / rays)
-					buffer.writef32(final, idx * 12 + 4, buffer.readf32(final, idx * 12 + 4) + ag / rays)
-					buffer.writef32(final, idx * 12 + 8, buffer.readf32(final, idx * 12 + 8) + ab / rays)
-					done += 1
-					if done % 64 == 0 then
-						tick(0.85 + 0.12 * (y * size + x) / sizeSq)
-					end
+				end)
+				if ok then
+					gathered = true
+				else
+					warn(`vkui lightmap: the worker threads failed ({tostring(err)}); baking on one thread`)
+					closePool()
+					threadNote = "; the worker threads failed"
 				end
+			end
+			if not gathered then
+				kernel.gather(0, size, 0, patchOf, emit, final, rays, function(rowFraction: number)
+					tick(0.85 + 0.12 * rowFraction / size)
+				end)
 			end
 		end
 		patchInfo = `; {P} patches of {chop}x{chop} luxels, {pairCount} transfers, {iterations} bounce(s)`
 	end
+
+	closePool() -- (the threads are not needed any more)
 
 	-- 7c. smoothing: tent filters over the luxels, only between luxels of the same chart whose normals agree (no light leaks around a corner or into another face of the atlas).
 	--     `smooth` blurs the sky and bounce light (final - sun), which takes the grain of the rays away; `shadowSmooth` blurs the sun's light, which softens the edges of its shadows.
@@ -1516,18 +1470,17 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				buffer.writei8(nrm, idx * 4 + 1, math.floor(buffer.readf32(wbuf, at + 4) * 127 + 0.5))
 				buffer.writei8(nrm, idx * 4 + 2, math.floor(buffer.readf32(wbuf, at + 8) * 127 + 0.5))
 				buffer.writeu32(chartAt, idx * 4, chartOf[g - 1] or 0)
-				buffer.writef32(current, idx * 12, buffer.readf32(final, idx * 12) - buffer.readf32(direct, idx * 12))
-				buffer.writef32(
-					current,
-					idx * 12 + 4,
-					buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4)
-				)
-				buffer.writef32(
-					current,
-					idx * 12 + 8,
-					buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8)
-				)
+				if mathLib == nil then
+					buffer.writef32(current, idx * 12, buffer.readf32(final, idx * 12) - buffer.readf32(direct, idx * 12))
+					buffer.writef32(current, idx * 12 + 4, buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4))
+					buffer.writef32(current, idx * 12 + 8, buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8))
+				end
 			end
+		end
+		if mathLib ~= nil and mem ~= nil then
+			-- current = final - direct for the whole atlas at once (the places without a luxel are 0 - 0)
+			mem.copy(current, 0, final, 0, sizeSq * 12)
+			mathLib.subF32(current, 0, direct, 0, sizeSq * 3)
 		end
 		const scratch = buffer.create(sizeSq * 12)
 		const blurSteps = (if cfg.smooth > 0 then 2 else 0) + (if cfg.shadowSmooth > 0 then 2 else 0)
@@ -1540,10 +1493,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 				for x = 0, size - 1 do
 					const idx = y * size + x
 					if buffer.readu32(triAt, idx * 4) ~= 0 then
-						const nx, ny, nz =
-							buffer.readi8(nrm, idx * 4),
-							buffer.readi8(nrm, idx * 4 + 1),
-							buffer.readi8(nrm, idx * 4 + 2)
+						const nx, ny, nz = buffer.readi8(nrm, idx * 4), buffer.readi8(nrm, idx * 4 + 1), buffer.readi8(nrm, idx * 4 + 2)
 						const chart = buffer.readu32(chartAt, idx * 4)
 						const here = if vertical then y else x
 						local wsum, ar, ag, ab = 0.0, 0.0, 0.0, 0.0
@@ -1552,11 +1502,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 							if c >= 0 and c < size then
 								const nb = idx + d * step
 								if buffer.readu32(triAt, nb * 4) ~= 0 and buffer.readu32(chartAt, nb * 4) == chart then
-									const same = (
-										nx * buffer.readi8(nrm, nb * 4)
-										+ ny * buffer.readi8(nrm, nb * 4 + 1)
-										+ nz * buffer.readi8(nrm, nb * 4 + 2)
-									) / 16129
+									const same = (nx * buffer.readi8(nrm, nb * 4) + ny * buffer.readi8(nrm, nb * 4 + 1) + nz * buffer.readi8(nrm, nb * 4 + 2)) / 16129
 									if same >= 0.8 then
 										const w = 1 - math.abs(d) * falloff
 										wsum += w
@@ -1584,19 +1530,16 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			blur(direct, scratch, false, cfg.shadowSmooth)
 			blur(scratch, direct, true, cfg.shadowSmooth) -- (the sun's share of the light that goes into the atlas follows the blurred sun)
 		end
-		for idx = 0, sizeSq - 1 do
-			if buffer.readu32(triAt, idx * 4) ~= 0 then
-				buffer.writef32(final, idx * 12, buffer.readf32(direct, idx * 12) + buffer.readf32(current, idx * 12))
-				buffer.writef32(
-					final,
-					idx * 12 + 4,
-					buffer.readf32(direct, idx * 12 + 4) + buffer.readf32(current, idx * 12 + 4)
-				)
-				buffer.writef32(
-					final,
-					idx * 12 + 8,
-					buffer.readf32(direct, idx * 12 + 8) + buffer.readf32(current, idx * 12 + 8)
-				)
+		if mathLib ~= nil and mem ~= nil then
+			mem.copy(final, 0, direct, 0, sizeSq * 12)
+			mem.addF32(final, 0, current, 0, sizeSq * 3)
+		else
+			for idx = 0, sizeSq - 1 do
+				if buffer.readu32(triAt, idx * 4) ~= 0 then
+					buffer.writef32(final, idx * 12, buffer.readf32(direct, idx * 12) + buffer.readf32(current, idx * 12))
+					buffer.writef32(final, idx * 12 + 4, buffer.readf32(direct, idx * 12 + 4) + buffer.readf32(current, idx * 12 + 4))
+					buffer.writef32(final, idx * 12 + 8, buffer.readf32(direct, idx * 12 + 8) + buffer.readf32(current, idx * 12 + 8))
+				end
 			end
 		end
 	end
@@ -1607,21 +1550,9 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			if buffer.readu32(triAt, idx * 4) ~= 0 then
 				const k = buffer.readf32(sunOpen, idx * 4)
 				const nr, ng, nb = sunR * k, sunG * k, sunB * k
-				buffer.writef32(
-					final,
-					idx * 12,
-					buffer.readf32(final, idx * 12) - buffer.readf32(direct, idx * 12) + nr
-				)
-				buffer.writef32(
-					final,
-					idx * 12 + 4,
-					buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4) + ng
-				)
-				buffer.writef32(
-					final,
-					idx * 12 + 8,
-					buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8) + nb
-				)
+				buffer.writef32(final, idx * 12, buffer.readf32(final, idx * 12) - buffer.readf32(direct, idx * 12) + nr)
+				buffer.writef32(final, idx * 12 + 4, buffer.readf32(final, idx * 12 + 4) - buffer.readf32(direct, idx * 12 + 4) + ng)
+				buffer.writef32(final, idx * 12 + 8, buffer.readf32(final, idx * 12 + 8) - buffer.readf32(direct, idx * 12 + 8) + nb)
 				buffer.writef32(direct, idx * 12, nr)
 				buffer.writef32(direct, idx * 12 + 4, ng)
 				buffer.writef32(direct, idx * 12 + 8, nb)
@@ -1640,9 +1571,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 			indN += 1
 		end
 	end
-	const indirectColor: { number }? = if indN > 0
-		then { math.max(indR / indN, 0), math.max(indG / indN, 0), math.max(indB / indN, 0) }
-		else nil
+	const indirectColor: { number }? = if indN > 0 then { math.max(indR / indN, 0), math.max(indG / indN, 0), math.max(indB / indN, 0) } else nil
 
 	-- 8. the atlas picture. "Sqrt": sqrt(light / scale) with the scale = the brightest light (HDR, 8 bits). "Linear8" (Quake 2): light kept in 0 .. overbright, clamped keeping the hue,
 	--    quantized to 8 bit LINEAR steps (truncated, like qrad), then stored the same way. Both: a = the sun's share; chart edges spread outwards.
@@ -1651,36 +1580,41 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 	local maxLight = 1e-3
 	if linear then
 		maxLight = cfg.overbright
+	elseif mathLib ~= nil then
+		-- (the places without a luxel are 0, so the largest value of the whole buffer is the largest light)
+		maxLight = math.max(maxLight, mathLib.maxF32(final, 0, sizeSq * 3) * lightScale + ambientAdd)
 	else
 		for idx = 0, sizeSq - 1 do
 			if buffer.readu32(triAt, idx * 4) ~= 0 then
-				maxLight = math.max(
-					maxLight,
-					buffer.readf32(final, idx * 12) * lightScale + ambientAdd,
-					buffer.readf32(final, idx * 12 + 4) * lightScale + ambientAdd,
-					buffer.readf32(final, idx * 12 + 8) * lightScale + ambientAdd
-				)
+				maxLight = math.max(maxLight, buffer.readf32(final, idx * 12) * lightScale + ambientAdd, buffer.readf32(final, idx * 12 + 4) * lightScale + ambientAdd, buffer.readf32(final, idx * 12 + 8) * lightScale + ambientAdd)
 			end
 		end
 	end
 	const scale = maxLight
 	const rgba = buffer.create(sizeSq * 4)
 	const mask = buffer.create(sizeSq)
+	-- "Sqrt": all the colour bytes at once, round(sqrt((light * lightScale + ambient) / scale) * 255) (`current` is not needed any more and holds the light meanwhile); the loop below
+	-- only picks them into the pixels and adds the sun's share
+	local packed: buffer? = nil
+	if not linear and mathLib ~= nil then
+		packed = buffer.create(sizeSq * 3)
+		mathLib.fillF32(current, 0, sizeSq * 3, ambientAdd)
+		mathLib.madF32(current, 0, final, 0, sizeSq * 3, lightScale)
+		mathLib.clampF32(current, 0, sizeSq * 3, 0, 3.4e38) -- (a negative value would be a NaN under the root)
+		mathLib.f32ToU8(packed, 0, current, 0, sizeSq * 3, 1 / scale, 2)
+	end
 	for idx = 0, sizeSq - 1 do
 		if buffer.readu32(triAt, idx * 4) ~= 0 then
 			buffer.writeu8(mask, idx, 1)
-			const r0, g0, b0 =
-				buffer.readf32(final, idx * 12),
-				buffer.readf32(final, idx * 12 + 4),
-				buffer.readf32(final, idx * 12 + 8)
-			const dr, dg, db =
-				buffer.readf32(direct, idx * 12),
-				buffer.readf32(direct, idx * 12 + 4),
-				buffer.readf32(direct, idx * 12 + 8)
+			const r0, g0, b0 = buffer.readf32(final, idx * 12), buffer.readf32(final, idx * 12 + 4), buffer.readf32(final, idx * 12 + 8)
+			const dr, dg, db = buffer.readf32(direct, idx * 12), buffer.readf32(direct, idx * 12 + 4), buffer.readf32(direct, idx * 12 + 8)
 			const total = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0
-			const share = if total > 1e-6
-				then math.clamp((0.2126 * dr + 0.7152 * dg + 0.0722 * db) / total, 0, 1)
-				else 0
+			const share = if total > 1e-6 then math.clamp((0.2126 * dr + 0.7152 * dg + 0.0722 * db) / total, 0, 1) else 0
+			if packed ~= nil then
+				buffer.copy(rgba, idx * 4, packed, idx * 3, 3)
+				buffer.writeu8(rgba, idx * 4 + 3, math.floor(share * 255 + 0.5))
+				continue
+			end
 			local r, g, b = r0 * lightScale + ambientAdd, g0 * lightScale + ambientAdd, b0 * lightScale + ambientAdd
 			if linear then
 				const m = math.max(r, g, b)
@@ -1706,37 +1640,60 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		end
 	end
 	tick(0.98)
-	for _ = 1, DILATE do
-		const grown = buffer.create(sizeSq)
-		buffer.copy(grown, 0, mask, 0, sizeSq)
-		for y = 0, size - 1 do
-			for x = 0, size - 1 do
-				const idx = y * size + x
-				if buffer.readu8(mask, idx) ~= 0 then
-					continue
-				end
-				for dy = -1, 1 do
-					for dx = -1, 1 do
-						const nx, ny = x + dx, y + dy
-						if
-							nx >= 0
-							and nx < size
-							and ny >= 0
-							and ny < size
-							and buffer.readu8(mask, ny * size + nx) ~= 0
-						then
-							buffer.writeu32(rgba, idx * 4, buffer.readu32(rgba, (ny * size + nx) * 4))
-							buffer.writeu8(grown, idx, 1)
-							break
-						end
-					end
-					if buffer.readu8(grown, idx) ~= 0 then
-						break
-					end
+	-- spread the chart edges outwards DILATE texels: an empty texel takes the colour of its first filled neighbour (scan order). The first pass looks at every empty texel; the next ones
+	-- only at the empty neighbours of the texels that were filled in the pass before (nothing else can have a new filled neighbour). mask: 0 empty, 1 filled, 2 filled in this pass, 3 waiting
+	-- the empty texel idx takes the colour of its first filled neighbour (in scan order); false when it has none
+	const function pull(idx: number): boolean
+		const x, y = idx % size, idx // size
+		for dy = -1, 1 do
+			for dx = -1, 1 do
+				const nx, ny = x + dx, y + dy
+				if nx >= 0 and nx < size and ny >= 0 and ny < size and buffer.readu8(mask, ny * size + nx) == 1 then
+					buffer.writeu32(rgba, idx * 4, buffer.readu32(rgba, (ny * size + nx) * 4))
+					return true
 				end
 			end
 		end
-		buffer.copy(mask, 0, grown, 0, sizeSq)
+		return false
+	end
+	local fresh: { number } = {}
+	for pass = 1, DILATE do
+		const grown: { number } = {}
+		if pass == 1 then
+			for idx = 0, sizeSq - 1 do
+				if buffer.readu8(mask, idx) == 0 and pull(idx) then
+					buffer.writeu8(mask, idx, 2)
+					table.insert(grown, idx)
+				end
+			end
+		else
+			const candidates: { number } = {}
+			for _, idx in fresh do
+				const x, y = idx % size, idx // size
+				for dy = -1, 1 do
+					for dx = -1, 1 do
+						const nx, ny = x + dx, y + dy
+						if nx >= 0 and nx < size and ny >= 0 and ny < size and buffer.readu8(mask, ny * size + nx) == 0 then
+							buffer.writeu8(mask, ny * size + nx, 3)
+							table.insert(candidates, ny * size + nx)
+						end
+					end
+				end
+			end
+			table.sort(candidates)
+			for _, idx in candidates do
+				if pull(idx) then
+					buffer.writeu8(mask, idx, 2)
+					table.insert(grown, idx)
+				else
+					buffer.writeu8(mask, idx, 0)
+				end
+			end
+		end
+		for _, idx in grown do
+			buffer.writeu8(mask, idx, 1)
+		end
+		fresh = grown
 	end
 	tick(0.99)
 
@@ -1748,9 +1705,7 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		if item.partake then
 			entries[item.source] = {
 				model = renderer:createLightmappedModel(item.obj.model, uv2[index]),
-				original = item.obj.model,
-				cframe = item.obj.cframe,
-				size = item.obj.size,
+				original = item.obj.model, cframe = item.obj.cframe, size = item.obj.size,
 			}
 		end
 	end
@@ -1767,20 +1722,12 @@ const function run(job: Job, renderer: any, sc: any, o: Options): (boolean, stri
 		const shadowOk, shadowInfo = Shadows.bake(renderer, sc, { resolution = o.shadowResolution })
 		shadowNote = if shadowOk then `; shadow map: {shadowInfo}` else `; no shadow map ({shadowInfo})`
 		if mapShadows and not shadowOk then
-			warn(
-				`vkui lightmap: the sun's shadows come from the shadow map (sunShadows = "Map") but it could not be made: {shadowInfo}`
-			)
+			warn(`vkui lightmap: the sun's shadows come from the shadow map (sunShadows = "Map") but it could not be made: {shadowInfo}`)
 		end
 	end
-	const message = `baked {partakers} static model(s) with method {cfg.method} into a {size}x{size} lightmap ({string.format(
-		"%.2f",
-		density
-	)} luxels per unit` .. (if density < density0 - 1e-9
-		then `, lowered from {density0} to fit; raise maxSize or lower texelsPerUnit`
-		else "") .. `; {totalTris} triangles, {#allCharts} charts{patchInfo}) in {string.format(
-		"%.1f",
-		os.clock() - startClock
-	)} s` .. shadowNote
+	const message = `baked {partakers} static model(s) with method {cfg.method} into a {size}x{size} lightmap ({string.format("%.2f", density)} luxels per unit` ..
+		(if density < density0 - 1e-9 then `, lowered from {density0} to fit; raise maxSize or lower texelsPerUnit` else "") ..
+		`; {totalTris} triangles, {#allCharts} charts{patchInfo}) in {string.format("%.1f", os.clock() - startClock)} s` .. shadowNote
 	return true, message
 end
 
@@ -1821,18 +1768,28 @@ function JobClass.cancel(self: Job)
 	if not self.done then
 		self.done, self.ok, self.message = true, false, "cancelled"
 		self._co = nil
+		if self._cleanup ~= nil then
+			self._cleanup(self) -- (the worker threads and their shared memory)
+			self._cleanup = nil
+		end
 	end
 end
 
 -- Starts a bake (nothing happens until you call job:step). See the header for the options.
 function module.start(renderer: any, sc: any, options: Options?): Job
 	const o: Options = (options or {}) :: any
-	const job = setmetatable(
-		{ done = false, ok = false, message = nil, progress = 0, _co = nil, _budget = math.huge, _slice = 0 },
-		JobClass
-	) :: any
+	const job = setmetatable({ done = false, ok = false, message = nil, progress = 0, _co = nil, _cleanup = nil, _budget = math.huge, _slice = 0 }, JobClass) :: any
 	job._co = coroutine.create(function()
-		return run(job, renderer, sc, o)
+		-- (an error must not leave the worker threads and their shared memory behind)
+		const ok, first, second = pcall(run, job, renderer, sc, o)
+		if job._cleanup ~= nil then
+			job._cleanup(job)
+			job._cleanup = nil
+		end
+		if not ok then
+			error(first, 0)
+		end
+		return first, second
 	end)
 	return job :: Job
 end
@@ -1861,9 +1818,7 @@ function module.lookup(sc: any, source: any, obj: Model.Model, renderer: any): (
 	if entry.original ~= obj.model or entry.cframe ~= obj.cframe or entry.size ~= obj.size then
 		if not state.warned then
 			state.warned = true
-			warn(
-				"vkui scene: a static model changed after world:bakeLightmaps(); it is lit the ordinary way until you bake again"
-			)
+			warn("vkui scene: a static model changed after world:bakeLightmaps(); it is lit the ordinary way until you bake again")
 		end
 		return nil, nil
 	end

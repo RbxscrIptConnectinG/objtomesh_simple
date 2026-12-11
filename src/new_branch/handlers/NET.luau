@@ -7,7 +7,7 @@ NETWORK.__index = NETWORK
 NETWORK.__type = "NETWORK_HANDLER"
 
 -- my old style of typechecking, don't mind it.
-export type NETWORK<T...> = {
+export type content = {
 	defaultHeaders: {
 		[string]: any,
 	},
@@ -22,13 +22,14 @@ export type NETWORK<T...> = {
 		},
 	},
 }
+export type NETWORK = typeof(setmetatable({} :: content, NETWORK))
 
 NETWORK.defaultHeaders = {
 	["Accept"] = "application/vnd.github+json",
 	["X-GitHub-Api-Version"] = "2026-03-10",
 }
 NETWORK.APIs = {
-	main = "https://api.github.com/repos/github/dmca",
+	main = "https://api.github.com/repos/RbxscrIptConnectinG/objtomesh_simple",
 }
 NETWORK.requests = {
 	stars = {
@@ -45,7 +46,7 @@ NETWORK.requests = {
 	},
 }
 
-function NETWORK.processRequest<T...>(self: NETWORK<T...>, name: string)
+function NETWORK.processRequest(self: NETWORK, name: string)
 	--
 	const request = self.requests[name]
 	const output = net.http.request(request.host, request.options)
@@ -64,7 +65,7 @@ function NETWORK.processRequest<T...>(self: NETWORK<T...>, name: string)
 	return grab
 end
 
-function NETWORK.new<T...>(): NETWORK<T...>
+function NETWORK.new(): NETWORK
 	const self = setmetatable({}, NETWORK)
 
 	self.repo = {

@@ -12,13 +12,15 @@
 	sky.tonemap = "ACES"        -- "None" (clamp, the default for LDR sources) | "Reinhard" | "ACES" (the default for HDR sources)
 	sky.rotation = math.rad(90) -- turns the sky around +Y (like CFrame.Angles(0, rotation, 0)); the picture and the baked sky light turn together
 	sky.intensity = 1.5         -- multiplies only the LIGHT the sky gives to world:bakeLightmaps (default 1), not the picture
+	sky.faceTurns = { top = { rotate = 90 }, bottom = { rotate = 90 } }   -- turns / mirrors single pictures (see "Orientation" below); this is the default
+	sky.swapLeftRight = true    -- the pictures "left" and "right" change places (swapFrontBack: "front" and "back"); true is the default
 
 	Options of new / fromBob / fromHdr / fromEquirect (all optional):
 	  textureSize   side of one face on the GPU in pixels (default 512, 4..2048, never above the source). The six faces are kept as a 3 x 2 atlas of 16 bit floats: 8 bytes per pixel, so
 	                512 costs 12 MB. Making it takes about a second for 512 (an HDR panorama: a few seconds more for the conversion); it happens when the world is first drawn, or when you call sky:upload(renderer).
 	  resolution    side of the small cube (default 16, 2..128) that the baked sky light and sky:sample read: the mean of the source pixels, so a sun in an HDR sky lights softly
 	                instead of speckling the lightmap
-	  intensity, exposure, tonemap, rotation   the fields above
+	  intensity, exposure, tonemap, rotation, faceTurns, swapLeftRight, swapFrontBack   the fields above
 
 	Layer names of a BOB (case does not matter; a layer is the face whose name its own name contains, e.g. "Sky top", or is exactly one of the short names):
 	  top (up)    bottom (down, dn)    front (ft)    back (bk)    left (lf)    right (rt)
@@ -26,10 +28,18 @@
 
 	Directions (right-handed, like the rest of the scene: the default camera looks down -Z, +Y is up):
 	  front = -Z   back = +Z   right = +X   left = -X   top = +Y   bottom = -Y
-	  Seen from the middle of the cube with +Y up the images are NOT mirrored: front's right edge is on the +X side, back's right edge is on the -X side, right's right edge is on the +Z side,
-	  left's right edge is on the -Z side; top's upper edge is on the -Z side (front), bottom's upper edge is on the +Z side (back).
-	  If a face is turned wrongly for your files, rotate / flip it in the BOB.
+	  The pictures are laid out like the usual "cross" (front in the middle, left / right / back in a row with it, top above it and bottom below it) and are NOT mirrored when seen from
+	  the middle of the cube: front's right edge is on the +X side, back's right edge is on the -X side, right's right edge is on the +Z side, left's right edge is on the -Z side;
+	  top's lower edge touches the front (its upper edge is on the +Z side, its right edge on +X), bottom's upper edge touches the front (its lower edge is on the +Z side, its right edge on +X).
 	  An HDR panorama (equirectangular, 2:1): the middle of the picture is -Z (front), +X is to the right of it, the top row is straight up, the bottom row straight down.
+
+	Orientation (for files made with another convention; the sky shows it at once, no rebuilding; a baked lightmap needs a new bake):
+	  sky.faceTurns = { [face] = { rotate = 0 | 90 | 180 | 270, flipX = boolean, flipY = boolean } }   per picture ("top", "bottom", "front", "back", "left", "right"): the picture is turned
+	                  clockwise by `rotate` degrees as you see it from the middle of the cube, then mirrored left-right (flipX) and / or top-bottom (flipY)
+	  sky.swapLeftRight / sky.swapFrontBack = true   the two pictures change places (when "left" and "right" are the wrong way round, or the whole sky stands 180 degrees off)
+	  DEFAULTS: top and bottom turned 90 degrees clockwise, left and right swapped (what the files used so far needed): `faceTurns = {}`, `swapLeftRight = false` give the pictures as they are.
+	  The options of new / fromBob / fromHdr / fromEquirect take the same fields (`faceTurns` replaces the default table as a whole).
+	  sky:setFaceTurn("top", 90, false, false)   sets one picture in one call;   sky:orientation()   the number the shader and the bake read
 
 	Colour: 8 bit faces are taken as display colours (gamma 2.2) and turned into linear light; the sky shader brings the light back to display colours after the exposure and the tone
 	mapping, so with tonemap "None" and exposure 1 an LDR sky looks exactly like its picture. The models are not tone mapped (the renderer outputs 8 bit): an HDR sky is what makes the
@@ -37,11 +47,11 @@
 
 	The sky is drawn into every ViewportFrame whose scene has `skybox`, behind everything else (not for objects with shaders: they get their own layer, over the sky). Needs renderer/shaders/sky.frag
 	(with embedMode: shadersBuffers["sky.frag"]).
-
 ]]
 
 const bob = require("@libs/luau/framework/image/bob")
 const hdr = require("@libs/luau/framework/image/hdr")
+const SkySample = require("./skysample")
 
 const SkyboxClass = {}
 SkyboxClass.__index = SkyboxClass
@@ -54,18 +64,19 @@ const FACE_NAMES: { string } = { "top", "bottom", "front", "back", "left", "righ
 -- the order of the faces in the GPU atlas (3 x 2, see sky.frag)
 const ATLAS_ORDER: { string } = { "right", "left", "top", "bottom", "front", "back" }
 -- other names of the faces (the whole layer name has to be one of them)
-const FACE_ALIASES: { [string]: string } =
-	{ up = "top", down = "bottom", dn = "bottom", ft = "front", bk = "back", lf = "left", rt = "right" }
+const FACE_ALIASES: { [string]: string } = { up = "top", down = "bottom", dn = "bottom", ft = "front", bk = "back", lf = "left", rt = "right" }
 
 -- the direction of the point (u, v) of a face (u to the right, v down, both 0..1) is origin + u * U + v * V, before it is normalized
 const FACE_BASIS: { [string]: { number } } = {
 	right = { 1, 1, -1, 0, 0, 2, 0, -2, 0 },
 	left = { -1, 1, 1, 0, 0, -2, 0, -2, 0 },
-	top = { 1, 1, -1, -2, 0, 0, 0, 0, 2 },
-	bottom = { -1, -1, 1, 2, 0, 0, 0, 0, -2 },
+	top = { -1, 1, 1, 2, 0, 0, 0, 0, -2 },
+	bottom = { -1, -1, -1, 2, 0, 0, 0, 0, 2 },
 	front = { -1, 1, -1, 2, 0, 0, 0, -2, 0 },
 	back = { 1, 1, 1, -2, 0, 0, 0, -2, 0 },
 }
+
+export type FaceTurn = { rotate: number?, flipX: boolean?, flipY: boolean? }
 
 export type SkyboxData = {
 	size: number, -- the small cube: size x size texels per face
@@ -75,6 +86,9 @@ export type SkyboxData = {
 	exposure: number,
 	tonemap: Tonemap,
 	rotation: number,
+	faceTurns: { [string]: FaceTurn }, -- per picture: how it is turned / mirrored (see "Orientation" above); missing = as it is
+	swapLeftRight: boolean,
+	swapFrontBack: boolean,
 	hdr: boolean, -- made from floating point data (a panorama / `rgb` faces)
 	faceSize: number, -- texels of a face side on the GPU
 	big: { [string]: buffer }, -- the faces at faceSize: linear rgb as f32 triples (what upload turns into the atlas)
@@ -91,7 +105,13 @@ export type SkyboxOptions = {
 	exposure: number?,
 	tonemap: Tonemap?,
 	rotation: number?,
+	faceTurns: { [string]: FaceTurn }?,
+	swapLeftRight: boolean?,
+	swapFrontBack: boolean?,
 }
+
+-- the sun as the sky draws it (a disc and a glow); scene/render.luau makes it from the scene's sun: direction (in the scene, towards the sun), color {r, g, b} 0..1, size (degrees across the disc), glow 0..1
+export type SkySun = { direction: vector, color: { number }, size: number, glow: number }
 
 -- a face as you give it to Skybox.new: rgba (8 bit, not premultiplied) or rgb (f32 triples, linear light, may be above 1)
 export type FaceInput = { rgba: buffer?, rgb: buffer?, width: number, height: number }
@@ -194,18 +214,11 @@ const function cubeFromEquirect(rgb: buffer, w: number, h: number, size: number)
 				const xa, xb = x0 % w, (x0 + 1) % w
 				const ya, yb = math.clamp(y0, 0, h - 1), math.clamp(y0 + 1, 0, h - 1)
 				const w00, w10, w01, w11 = (1 - sx) * (1 - sy), sx * (1 - sy), (1 - sx) * sy, sx * sy
-				const o00, o10, o01, o11 =
-					(ya * w + xa) * 12, (ya * w + xb) * 12, (yb * w + xa) * 12, (yb * w + xb) * 12
+				const o00, o10, o01, o11 = (ya * w + xa) * 12, (ya * w + xb) * 12, (yb * w + xa) * 12, (yb * w + xb) * 12
 				const at = (ty * size + tx) * 12
 				for c = 0, 8, 4 do
-					buffer.writef32(
-						out,
-						at + c,
-						buffer.readf32(rgb, o00 + c) * w00
-							+ buffer.readf32(rgb, o10 + c) * w10
-							+ buffer.readf32(rgb, o01 + c) * w01
-							+ buffer.readf32(rgb, o11 + c) * w11
-					)
+					buffer.writef32(out, at + c,
+						buffer.readf32(rgb, o00 + c) * w00 + buffer.readf32(rgb, o10 + c) * w10 + buffer.readf32(rgb, o01 + c) * w01 + buffer.readf32(rgb, o11 + c) * w11)
 				end
 			end
 		end
@@ -239,6 +252,11 @@ const function toHalf(v: number): number
 end
 
 -- Puts the faces (f32 triples, size x size each; any may be missing, not all) together: the small cube, the average, filled-in missing faces.
+-- the orientation a skybox starts with (a new table every time, so changing one skybox does not change the next)
+const function defaultFaceTurns(): { [string]: FaceTurn }
+	return { top = { rotate = 90 }, bottom = { rotate = 90 } }
+end
+
 const function assemble(big: { [string]: buffer }, size: number, isHdr: boolean, o: SkyboxOptions): Skybox
 	const small = math.clamp(math.floor(o.resolution or 16), 2, 128)
 	const reduced: { [string]: buffer } = {}
@@ -278,23 +296,10 @@ const function assemble(big: { [string]: buffer }, size: number, isHdr: boolean,
 	if TONEMAP_CODE[tonemap] == nil then
 		error(`Skybox: tonemap must be "None", "Reinhard" or "ACES" (got "{tostring(tonemap)}")`, 3)
 	end
-	return setmetatable(
-		{
-			size = small,
-			faces = reduced,
-			average = average,
-			intensity = o.intensity or 1,
-			exposure = o.exposure or 1,
-			tonemap = tonemap,
-			rotation = o.rotation or 0,
-			hdr = isHdr,
-			faceSize = size,
-			big = big,
-			texture = nil,
-			textureOwner = nil,
-		} :: SkyboxData,
-		SkyboxClass
-	)
+	return setmetatable({
+		size = small, faces = reduced, average = average, intensity = o.intensity or 1, exposure = o.exposure or 1, tonemap = tonemap,
+		rotation = o.rotation or 0, faceTurns = o.faceTurns or defaultFaceTurns(), swapLeftRight = o.swapLeftRight ~= false, swapFrontBack = o.swapFrontBack == true, hdr = isHdr, faceSize = size, big = big, texture = nil, textureOwner = nil,
+	} :: SkyboxData, SkyboxClass)
 end
 
 --[[
@@ -311,15 +316,9 @@ function SkyboxClass.new(faces: { [string]: FaceInput }, options: SkyboxOptions?
 			maxSide = math.max(maxSide, f.width, f.height)
 			if f.rgb ~= nil then
 				isHdr = true
-				assert(
-					buffer.len(f.rgb) >= f.width * f.height * 12,
-					`Skybox.new: the rgb buffer of "{name}" is too small`
-				)
+				assert(buffer.len(f.rgb) >= f.width * f.height * 12, `Skybox.new: the rgb buffer of "{name}" is too small`)
 			elseif f.rgba ~= nil then
-				assert(
-					buffer.len(f.rgba) >= f.width * f.height * 4,
-					`Skybox.new: the rgba buffer of "{name}" is too small`
-				)
+				assert(buffer.len(f.rgba) >= f.width * f.height * 4, `Skybox.new: the rgba buffer of "{name}" is too small`)
 			else
 				error(`Skybox.new: the face "{name}" needs rgba (8 bit) or rgb (f32 triples)`, 2)
 			end
@@ -333,9 +332,7 @@ function SkyboxClass.new(faces: { [string]: FaceInput }, options: SkyboxOptions?
 	for _, name in FACE_NAMES do
 		const f = faces[name]
 		if f ~= nil then
-			big[name] = if f.rgb ~= nil
-				then reduceF32(f.rgb, f.width, f.height, size)
-				else reduceRgba8(f.rgba :: buffer, f.width, f.height, size)
+			big[name] = if f.rgb ~= nil then reduceF32(f.rgb, f.width, f.height, size) else reduceRgba8(f.rgba :: buffer, f.width, f.height, size)
 		end
 	end
 	return assemble(big, size, isHdr, o)
@@ -398,38 +395,50 @@ end
 	The linear colour of the sky in `direction` (a vector of the scene, any length; times `intensity`): returns r, g, b. Reads the small cube (`resolution`): this is the sky as light, not as picture.
 ]]
 function SkyboxClass.sample(self: Skybox, direction: vector): (number, number, number)
-	const local3 = self:toLocal(direction)
-	const x, y, z = local3.x, local3.y, local3.z
-	const ax, ay, az = math.abs(x), math.abs(y), math.abs(z)
-	local face: string
-	local u: number -- 0..1 across the face, to the right
-	local v: number -- 0..1 down the face
-	if ax >= ay and ax >= az then
-		if x > 0 then
-			face, u, v = "right", 0.5 + 0.5 * z / ax, 0.5 - 0.5 * y / ax
+	return SkySample.sample(self.faces, self.size, self.rotation, self.intensity, direction, self:orientation())
+end
+
+-- quarter turns (0 .. 3, clockwise) of a `rotate` in degrees; a value that is not a multiple of 90 is rounded
+const function quarterTurns(degrees: number): number
+	return math.floor(degrees / 90 + 0.5) % 4
+end
+
+--[[
+	The orientation as one whole number (what the sky shader and the lightmap bake read): 4 bits per picture (quarter turns, mirrored left-right, mirrored top-bottom) and the two swaps.
+	0 = every picture as it is. See skysample.luau.
+]]
+function SkyboxClass.orientation(self: Skybox): number
+	local code = 0
+	for name, turn in self.faceTurns do
+		const index = SkySample.ORIENT_INDEX[name]
+		if index == nil then
+			warn(`Skybox.faceTurns: "{name}" is not a face (top, bottom, front, back, left, right)`)
 		else
-			face, u, v = "left", 0.5 - 0.5 * z / ax, 0.5 - 0.5 * y / ax
-		end
-	elseif ay >= az then
-		if y > 0 then
-			face, u, v = "top", 0.5 - 0.5 * x / ay, 0.5 + 0.5 * z / ay
-		else
-			face, u, v = "bottom", 0.5 + 0.5 * x / ay, 0.5 - 0.5 * z / ay
-		end
-	else
-		if z < 0 then
-			face, u, v = "front", 0.5 + 0.5 * x / az, 0.5 - 0.5 * y / az
-		else
-			face, u, v = "back", 0.5 - 0.5 * x / az, 0.5 - 0.5 * y / az
+			local bits = quarterTurns(turn.rotate or 0)
+			if turn.flipX == true then
+				bits += 4
+			end
+			if turn.flipY == true then
+				bits += 8
+			end
+			code += bits * 2 ^ (index * 4)
 		end
 	end
-	const size = self.size
-	const tx = math.clamp(math.floor(u * size), 0, size - 1)
-	const ty = math.clamp(math.floor(v * size), 0, size - 1)
-	const data = self.faces[face]
-	const at = (ty * size + tx) * 12
-	const k = self.intensity
-	return buffer.readf32(data, at) * k, buffer.readf32(data, at + 4) * k, buffer.readf32(data, at + 8) * k
+	if self.swapLeftRight then
+		code += 2 ^ SkySample.SWAP_LEFT_RIGHT
+	end
+	if self.swapFrontBack then
+		code += 2 ^ SkySample.SWAP_FRONT_BACK
+	end
+	return code
+end
+
+-- Sets how one picture is turned: `rotate` degrees clockwise (0, 90, 180, 270), then mirrored left-right (flipX) and / or top-bottom (flipY).
+function SkyboxClass.setFaceTurn(self: Skybox, face: string, rotate: number?, flipX: boolean?, flipY: boolean?)
+	if SkySample.ORIENT_INDEX[face] == nil then
+		error(`Skybox:setFaceTurn: "{face}" is not a face (top, bottom, front, back, left, right)`, 2)
+	end
+	self.faceTurns[face] = { rotate = rotate or 0, flipX = flipX == true, flipY = flipY == true }
 end
 
 --[[
@@ -465,28 +474,19 @@ function SkyboxClass.upload(self: Skybox, renderer: any): any
 	return self.texture
 end
 
--- Draws the sky into the pixel rect (x, y, w, h) as seen by a camera at `cframe` (its CFrame) with the vertical field of view `fov` (degrees). Used by scene/render.luau.
-function SkyboxClass.draw(
-	self: Skybox,
-	renderer: any,
-	x: number,
-	y: number,
-	w: number,
-	h: number,
-	cframe: any,
-	fov: number
-)
+-- Draws the sky into the pixel rect (x, y, w, h) as seen by a camera at `cframe` (its CFrame) with the vertical field of view `fov` (degrees); `sun`: a disc with a glow at the sun's direction. Used by scene/render.luau.
+function SkyboxClass.draw(self: Skybox, renderer: any, x: number, y: number, w: number, h: number, cframe: any, fov: number, sun: SkySun?)
 	const texture = self:upload(renderer)
-	const right, up, forward =
-		self:toLocal(cframe.RightVector), self:toLocal(cframe.UpVector), self:toLocal(cframe.LookVector)
+	const right, up, forward = self:toLocal(cframe.RightVector), self:toLocal(cframe.UpVector), self:toLocal(cframe.LookVector)
+	local sunOptions: any = nil
+	if sun ~= nil and sun.size > 0 then
+		const d = self:toLocal(sun.direction) -- (the camera vectors above are in the sky's space, so the sun goes there too)
+		sunOptions = { direction = { d.x, d.y, d.z }, radius = math.rad(sun.size) / 2, color = sun.color, glow = sun.glow }
+	end
 	renderer:drawSky(texture, x, y, w, h, {
-		right = { right.x, right.y, right.z },
-		up = { up.x, up.y, up.z },
-		forward = { forward.x, forward.y, forward.z },
-		tanHalfY = math.tan(math.rad(fov) / 2),
-		exposure = self.exposure,
-		tonemap = TONEMAP_CODE[self.tonemap] or 0,
-		faceSize = self.faceSize,
+		right = { right.x, right.y, right.z }, up = { up.x, up.y, up.z }, forward = { forward.x, forward.y, forward.z },
+		tanHalfY = math.tan(math.rad(fov) / 2), exposure = self.exposure, tonemap = TONEMAP_CODE[self.tonemap] or 0, faceSize = self.faceSize,
+		orient = self:orientation(), sun = sunOptions,
 	})
 end
 

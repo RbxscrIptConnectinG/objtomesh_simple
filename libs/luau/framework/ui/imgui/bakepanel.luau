@@ -17,6 +17,7 @@
 	calls it from gui:onRender, at the start of every frame, before anything is drawn) runs it. Do the same in your own code: call world:bakeLightmaps / unbakeLightmaps /
 	job:step / world:bake / world:unbake outside of the draw (at load time, in the `step` function of app:run, or in a gui:onRender callback).
 
+	Untested. Typechecked with luau-lsp.
 ]]
 
 const Lightmap = require("@libs/luau/framework/ui/scene/lightmap")
@@ -26,15 +27,8 @@ const bakepanel = {}
 
 type Kind = "number" | "int" | "bool" | "choice" | "pow2"
 type Field = {
-	key: string,
-	label: string,
-	kind: Kind,
-	default: any,
-	min: number?,
-	max: number?,
-	speed: number?,
-	choices: { string }?,
-	tip: string?,
+	key: string, label: string, kind: Kind, default: any,
+	min: number?, max: number?, speed: number?, choices: { string }?, tip: string?,
 	when: (({ [string]: any }) -> boolean)?, -- shown (and passed) only while this is true
 }
 
@@ -51,83 +45,17 @@ const SUN_SHADOWS = { "Map", "Lightmap" }
 
 const function common(texels: number, angle: number): { Field }
 	return {
-		{
-			key = "texelsPerUnit",
-			label = "texelsPerUnit",
-			kind = "number",
-			default = texels,
-			min = 0.05,
-			max = 1000,
-			speed = 0.1,
-			tip = "lightmap luxels per world unit",
-		},
-		{
-			key = "maxSize",
-			label = "maxSize",
-			kind = "pow2",
-			default = 2048,
-			min = 64,
-			max = 4096,
-			tip = "largest atlas side; the density is lowered until everything fits",
-		},
-		{
-			key = "bias",
-			label = "bias",
-			kind = "number",
-			default = 0.01,
-			min = 0,
-			max = 100,
-			speed = 0.002,
-			tip = "ray start offset along the normal (world units)",
-		},
-		{
-			key = "maxChartAngle",
-			label = "maxChartAngle",
-			kind = "number",
-			default = angle,
-			min = 1,
-			max = 89,
-			speed = 0.5,
-			tip = "triangles whose normals differ by less than this (degrees) share a chart",
-		},
-		{
-			key = "smooth",
-			label = "smooth",
-			kind = "number",
-			default = 0,
-			min = 0,
-			max = 8,
-			speed = 0.05,
-			tip = "blur radius (luxels) of the sky and bounce light; the sun's shadow stays sharp",
-		},
-		{
-			key = "sunShadows",
-			label = "sunShadows",
-			kind = "choice",
-			default = "Map",
-			choices = SUN_SHADOWS,
-			tip = "Map: the sun's shadows come from the baked shadow map (same softness for static and moving models, environment.bakedSoftness); Lightmap: baked into the lightmap",
-		},
-		{
-			key = "shadowSmooth",
-			label = "shadowSmooth",
-			kind = "number",
-			default = 0,
-			min = 0,
-			max = 8,
-			speed = 0.05,
-			tip = "blur radius (luxels) of the sun's light: softens the edges of its shadows",
-			when = function(v)
-				return v.sunShadows == "Lightmap"
-			end,
-		},
-		{
-			key = "shadows",
-			label = "also bake shadows",
-			kind = "bool",
-			default = true,
-			tip = "after the lightmap, bake the shadow map of the static models too (if there is none yet), so that moving models are shadowed by the scenery",
-		},
+		{ key = "texelsPerUnit", label = "texelsPerUnit", kind = "number", default = texels, min = 0.05, max = 1000, speed = 0.1, tip = "lightmap luxels per world unit" },
+		{ key = "maxSize", label = "maxSize", kind = "pow2", default = 2048, min = 64, max = 4096, tip = "largest atlas side; the density is lowered until everything fits" },
+		{ key = "bias", label = "bias", kind = "number", default = 0.01, min = 0, max = 100, speed = 0.002, tip = "ray start offset along the normal (world units)" },
+		{ key = "maxChartAngle", label = "maxChartAngle", kind = "number", default = angle, min = 1, max = 89, speed = 0.5, tip = "triangles whose normals differ by less than this (degrees) share a chart" },
+		{ key = "smooth", label = "smooth", kind = "number", default = 0, min = 0, max = 8, speed = 0.05, tip = "blur radius (luxels) of the sky and bounce light; the sun's shadow stays sharp" },
+		{ key = "sunShadows", label = "sunShadows", kind = "choice", default = "Map", choices = SUN_SHADOWS, tip = "Map: the sun's shadows come from the baked shadow map (same softness for static and moving models, environment.bakedSoftness); Lightmap: baked into the lightmap" },
+		{ key = "shadowSmooth", label = "shadowSmooth", kind = "number", default = 0, min = 0, max = 8, speed = 0.05, tip = "blur radius (luxels) of the sun's light: softens the edges of its shadows", when = function(v) return v.sunShadows == "Lightmap" end },
+		{ key = "threads", label = "threads", kind = "int", default = -1, min = -1, max = 64, speed = 0.1, tip = "worker threads for the rays: -1 = automatic (cpuLimit of the physical CPU cores), 0 = bake on one thread, n = n workers" },
+		{ key = "cpuLimit", label = "cpuLimit", kind = "number", default = 0.5, min = 0.05, max = 1, speed = 0.01, tip = "with automatic threads: the share of the physical CPU cores the worker threads may use (0.5 = half); the rest stays free", when = function(v) return v.threads < 0 end },
+		{ key = "shadows", label = "also bake shadows", kind = "bool", default = true, tip = "after the lightmap, bake the shadow map of the static models too (if there is none yet), so that moving models are shadowed by the scenery" },
+		{ key = "checkGeometry", label = "check models", kind = "bool", default = true, tip = "warn about two models with faces in the same place (they z-fight and are lit differently)" },
 	}
 end
 
@@ -140,211 +68,42 @@ const function join(a: { Field }, b: { Field }): { Field }
 end
 
 const function interp(): Field
-	return {
-		key = "interpolation",
-		label = "interpolation",
-		kind = "choice",
-		default = "Bilinear",
-		choices = INTERPOLATIONS,
-		tip = "how the patch light is read between patch centres",
-	}
+	return { key = "interpolation", label = "interpolation", kind = "choice", default = "Bilinear", choices = INTERPOLATIONS, tip = "how the patch light is read between patch centres" }
 end
 
 const FIELDS: { [string]: { Field } } = {
 	Gather = join(common(4, 40), {
-		{
-			key = "rays",
-			label = "rays",
-			kind = "int",
-			default = 32,
-			min = 1,
-			max = 4096,
-			speed = 1,
-			tip = "sky / bounce rays per luxel",
-		},
+		{ key = "rays", label = "rays", kind = "int", default = 32, min = 1, max = 4096, speed = 1, tip = "sky / bounce rays per luxel" },
 		{ key = "bounces", label = "bounces", kind = "int", default = 2, min = 0, max = 64, speed = 0.1 },
-		{
-			key = "sunSamples",
-			label = "sunSamples",
-			kind = "int",
-			default = 4,
-			min = 1,
-			max = 256,
-			speed = 0.2,
-			tip = "shadow rays per luxel towards the sun disc",
-		},
-		{
-			key = "sunAngle",
-			label = "sunAngle",
-			kind = "number",
-			default = 1.5,
-			min = 0,
-			max = 45,
-			speed = 0.05,
-			tip = "angular width of the sun in degrees (the penumbra)",
-		},
+		{ key = "sunSamples", label = "sunSamples", kind = "int", default = 4, min = 1, max = 256, speed = 0.2, tip = "shadow rays per luxel towards the sun disc" },
+		{ key = "sunAngle", label = "sunAngle", kind = "number", default = 1.5, min = 0, max = 45, speed = 0.05, tip = "angular width of the sun in degrees (the penumbra)" },
 	}),
 	Source = join(common(4, 40), {
-		{
-			key = "bounces",
-			label = "bounces",
-			kind = "int",
-			default = 100,
-			min = 0,
-			max = 1000,
-			speed = 0.5,
-			tip = "at most; stops earlier when the light settles (threshold)",
-		},
-		{
-			key = "threshold",
-			label = "threshold",
-			kind = "number",
-			default = 0.005,
-			min = 0,
-			max = 1,
-			speed = 0.0005,
-			tip = "stop when a bounce changes the light by less than this share",
-		},
-		{
-			key = "chop",
-			label = "chop",
-			kind = "int",
-			default = 4,
-			min = 1,
-			max = 64,
-			speed = 0.1,
-			tip = "patch size in luxels",
-		},
+		{ key = "bounces", label = "bounces", kind = "int", default = 100, min = 0, max = 1000, speed = 0.5, tip = "at most; stops earlier when the light settles (threshold)" },
+		{ key = "threshold", label = "threshold", kind = "number", default = 0.005, min = 0, max = 1, speed = 0.0005, tip = "stop when a bounce changes the light by less than this share" },
+		{ key = "chop", label = "chop", kind = "int", default = 4, min = 1, max = 64, speed = 0.1, tip = "patch size in luxels" },
 		{ key = "extra", label = "extra", kind = "bool", default = true, tip = "supersampled luxels (-extra)" },
-		{
-			key = "extrasky",
-			label = "extrasky",
-			kind = "number",
-			default = 1,
-			min = 0.25,
-			max = 64,
-			speed = 0.05,
-			tip = "sky rays: 32 times this",
-		},
-		{
-			key = "softsun",
-			label = "softsun",
-			kind = "number",
-			default = 1.5,
-			min = 0,
-			max = 45,
-			speed = 0.05,
-			tip = "angular width of the sun in degrees",
-		},
-		{
-			key = "maxPatches",
-			label = "maxPatches",
-			kind = "int",
-			default = 2000,
-			min = 16,
-			max = 20000,
-			speed = 10,
-			tip = "patches per chart at most (the chop grows to fit)",
-		},
+		{ key = "extrasky", label = "extrasky", kind = "number", default = 1, min = 0.25, max = 64, speed = 0.05, tip = "sky rays: 32 times this" },
+		{ key = "softsun", label = "softsun", kind = "number", default = 1.5, min = 0, max = 45, speed = 0.05, tip = "angular width of the sun in degrees" },
+		{ key = "maxPatches", label = "maxPatches", kind = "int", default = 2000, min = 16, max = 20000, speed = 10, tip = "patches per chart at most (the chop grows to fit)" },
+		{ key = "bounceScale", label = "bounceScale", kind = "number", default = 1, min = 0, max = 64, speed = 0.05, tip = "multiplies the light that comes from the bounces (1 = physical; 3 to 6 for a room lit through a window)" },
 		interp(),
 	}),
 	Quake2 = join(common(1, 20), {
 		{ key = "bounces", label = "bounces", kind = "int", default = 8, min = 0, max = 1000, speed = 0.1 },
-		{
-			key = "chop",
-			label = "chop",
-			kind = "int",
-			default = 4,
-			min = 1,
-			max = 64,
-			speed = 0.1,
-			tip = "patch size in luxels",
-		},
+		{ key = "chop", label = "chop", kind = "int", default = 4, min = 1, max = 64, speed = 0.1, tip = "patch size in luxels" },
 		{ key = "extra", label = "extra", kind = "bool", default = false, tip = "5 samples per luxel (-extra)" },
-		{
-			key = "softsun",
-			label = "softsun",
-			kind = "number",
-			default = 0,
-			min = 0,
-			max = 45,
-			speed = 0.05,
-			tip = "0 = a point sun, hard shadows; above it a penumbra of this many degrees",
-		},
-		{
-			key = "sunSamples",
-			label = "sunSamples",
-			kind = "int",
-			default = 32,
-			min = 1,
-			max = 1024,
-			speed = 0.5,
-			tip = "shadow rays per luxel for the soft sun",
-			when = function(v)
-				return (v.softsun :: number) > 0
-			end,
-		},
-		{
-			key = "skyRays",
-			label = "skyRays",
-			kind = "int",
-			default = 16,
-			min = 1,
-			max = 4096,
-			speed = 0.5,
-			tip = "sky rays per luxel (the grain of the sky light)",
-		},
-		{
-			key = "lightScale",
-			label = "lightScale",
-			kind = "number",
-			default = 1,
-			min = 0,
-			max = 1000,
-			speed = 0.01,
-			tip = "-scale",
-		},
-		{
-			key = "ambient",
-			label = "ambient",
-			kind = "number",
-			default = 0,
-			min = 0,
-			max = 1000,
-			speed = 0.005,
-			tip = "-ambient: a light added everywhere",
-		},
-		{
-			key = "minLight",
-			label = "minLight",
-			kind = "number",
-			default = 0,
-			min = 0,
-			max = 1000,
-			speed = 0.005,
-			tip = "the darkest a luxel gets",
-		},
-		{
-			key = "maxLight",
-			label = "maxLight",
-			kind = "number",
-			default = 1.53,
-			min = 0.01,
-			max = 1000,
-			speed = 0.01,
-			tip = "the hue-keeping clamp (-maxlight)",
-		},
-		{
-			key = "overbright",
-			label = "overbright",
-			kind = "number",
-			default = 2,
-			min = 1,
-			max = 16,
-			speed = 0.05,
-			tip = "the lightmap stores light up to this multiple of 1",
-		},
+		{ key = "softsun", label = "softsun", kind = "number", default = 0, min = 0, max = 45, speed = 0.05, tip = "0 = a point sun, hard shadows; above it a penumbra of this many degrees" },
+		{ key = "sunSamples", label = "sunSamples", kind = "int", default = 32, min = 1, max = 1024, speed = 0.5, tip = "shadow rays per luxel for the soft sun",
+			when = function(v) return (v.softsun :: number) > 0 end },
+		{ key = "skyRays", label = "skyRays", kind = "int", default = 16, min = 1, max = 4096, speed = 0.5, tip = "sky rays per luxel (the grain of the sky light)" },
+		{ key = "lightScale", label = "lightScale", kind = "number", default = 1, min = 0, max = 1000, speed = 0.01, tip = "-scale" },
+		{ key = "ambient", label = "ambient", kind = "number", default = 0, min = 0, max = 1000, speed = 0.005, tip = "-ambient: a light added everywhere" },
+		{ key = "minLight", label = "minLight", kind = "number", default = 0, min = 0, max = 1000, speed = 0.005, tip = "the darkest a luxel gets" },
+		{ key = "maxLight", label = "maxLight", kind = "number", default = 1.53, min = 0.01, max = 1000, speed = 0.01, tip = "the hue-keeping clamp (-maxlight)" },
+		{ key = "overbright", label = "overbright", kind = "number", default = 2, min = 1, max = 16, speed = 0.05, tip = "the lightmap stores light up to this multiple of 1" },
 		{ key = "maxPatches", label = "maxPatches", kind = "int", default = 2000, min = 16, max = 20000, speed = 10 },
+		{ key = "bounceScale", label = "bounceScale", kind = "number", default = 1, min = 0, max = 64, speed = 0.05, tip = "multiplies the light that comes from the bounces (1 = physical)" },
 		interp(),
 	}),
 	Hybrid = join(common(4, 40), {
@@ -354,17 +113,9 @@ const FIELDS: { [string]: { Field } } = {
 		{ key = "extra", label = "extra", kind = "bool", default = true },
 		{ key = "extrasky", label = "extrasky", kind = "number", default = 1, min = 0.25, max = 64, speed = 0.05 },
 		{ key = "softsun", label = "softsun", kind = "number", default = 1.5, min = 0, max = 45, speed = 0.05 },
-		{
-			key = "finalGather",
-			label = "finalGather",
-			kind = "int",
-			default = 32,
-			min = 1,
-			max = 4096,
-			speed = 0.5,
-			tip = "rays per luxel of the final gather",
-		},
+		{ key = "finalGather", label = "finalGather", kind = "int", default = 32, min = 1, max = 4096, speed = 0.5, tip = "rays per luxel of the final gather" },
 		{ key = "maxPatches", label = "maxPatches", kind = "int", default = 2000, min = 16, max = 20000, speed = 10 },
+		{ key = "bounceScale", label = "bounceScale", kind = "number", default = 1, min = 0, max = 64, speed = 0.05, tip = "multiplies the light that comes from the bounces (1 = physical)" },
 	}),
 }
 
@@ -401,26 +152,9 @@ export type Panel = {
 
 function bakepanel.new(): Panel
 	return {
-		method = 1,
-		values = {},
-		selected = nil,
-		manual = {},
-		found = {},
-		scanIn = 0,
-		pending = {},
-		job = nil,
-		jobStart = 0,
-		jobMethod = "Gather",
-		budgetMs = 8,
-		lightmapMessage = nil,
-		lightmapOk = true,
-		shadowMode = 1,
-		shadowResolution = 4096,
-		shadowTexels = 8,
-		shadowAutoMargin = true,
-		shadowMargin = 2,
-		shadowMessage = nil,
-		shadowOk = true,
+		method = 1, values = {}, selected = nil, manual = {}, found = {}, scanIn = 0, pending = {}, job = nil, jobStart = 0, jobMethod = "Gather", budgetMs = 8,
+		lightmapMessage = nil, lightmapOk = true, shadowMode = 1, shadowResolution = 4096, shadowTexels = 8, shadowAutoMargin = true, shadowMargin = 2,
+		shadowMessage = nil, shadowOk = true,
 	}
 end
 
@@ -462,10 +196,7 @@ const function scan(p: Panel, root: any)
 		if w.kind == "ViewportFrame" and sc ~= nil and not seen[sc] then
 			seen[sc] = true
 			const name = tostring(w.Name or w.name or "")
-			table.insert(
-				list,
-				{ name = if name ~= "" then `ViewportFrame "{name}"` else `ViewportFrame #{#list + 1}`, world = sc }
-			)
+			table.insert(list, { name = if name ~= "" then `ViewportFrame "{name}"` else `ViewportFrame #{#list + 1}`, world = sc })
 		end
 		const kids: { any } = w.children or {}
 		for _, c in kids do
@@ -577,8 +308,7 @@ function bakepanel.tick(p: Panel)
 		p.job = nil
 		p.lightmapOk = job.ok
 		const seconds = os.clock() - p.jobStart
-		p.lightmapMessage = `{p.jobMethod}: {if job.ok then "done" else "failed"} in {string.format("%.1f", seconds)} s`
-			.. (if job.message ~= nil then ` - {job.message}` else "")
+		p.lightmapMessage = `{p.jobMethod}: {if job.ok then "done" else "failed"} in {string.format("%.1f", seconds)} s` .. (if job.message ~= nil then ` - {job.message}` else "")
 		if not job.ok then
 			warn("vkui bake: lightmap bake failed: " .. tostring(job.message))
 		end
@@ -637,8 +367,7 @@ const function drawField(ui: any, vals: { [string]: any }, f: Field, scope: stri
 			vals[f.key] = v
 		end
 	elseif f.kind == "number" or f.kind == "int" then
-		const v, changed =
-			ui:editNumber(label, id, vals[f.key] :: number, f.speed, if f.kind == "int" then "%.0f" else nil)
+		const v, changed = ui:editNumber(label, id, vals[f.key] :: number, f.speed, if f.kind == "int" then "%.0f" else nil)
 		if changed then
 			local x = math.clamp(v, f.min or -math.huge, f.max or math.huge)
 			x = if f.kind == "int" then math.floor(x + 0.5) else round4(x)
@@ -727,8 +456,7 @@ const function lightmapSection(p: Panel, ui: any, renderer: any, world: any)
 		ui:textWrapped(p.lightmapMessage)
 	end
 
-	const code =
-		`world:bakeLightmaps(renderer, {tableText(method, buildOptions(method, vals, true), method ~= "Gather")})`
+	const code = `world:bakeLightmaps(renderer, {tableText(method, buildOptions(method, vals, true), method ~= "Gather")})`
 	const _, _edited = ui:editText("##bkCode", "bkCode:" .. method, code, 1000)
 	if ui:button("Print code##bkPrint") then
 		print(code)
@@ -737,8 +465,7 @@ end
 
 const function shadowSection(p: Panel, ui: any, renderer: any, world: any)
 	ui:itemWidth(-170)
-	const mode, modeChanged =
-		ui:editCombo("size by##bkShMode", "bkShMode", { "resolution", "texelsPerUnit" }, p.shadowMode)
+	const mode, modeChanged = ui:editCombo("size by##bkShMode", "bkShMode", { "resolution", "texelsPerUnit" }, p.shadowMode)
 	if modeChanged then
 		p.shadowMode = mode
 	end
@@ -819,10 +546,7 @@ function bakepanel.draw(p: Panel, ui: any, renderer: any, gui: any)
 	end
 	const worlds = p.found
 	if #worlds == 0 then
-		ui:textWrapped(
-			'No scene found: there is no ViewportFrame with a scene in the gui. Add one yourself with  dbg:addWorld("name", world).',
-			RED
-		)
+		ui:textWrapped("No scene found: there is no ViewportFrame with a scene in the gui. Add one yourself with  dbg:addWorld(\"name\", world).", RED)
 		return
 	end
 	local index = 1
